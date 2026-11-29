@@ -45,7 +45,7 @@ const USAGE = `usage: slipway <verb> [args]
   docs-check             the ledger, plans, decisions, records, digests, specs and byte budgets
   worktree [D<n>]        make the lane's worktree, copy lane.copy into it and run lane.setup
   worktree remove D<n>   remove a shipped lane's worktree and branch; a folder a shell still holds
-                         is left to a waiter that deletes it once empty and let go, and its rmdir is printed
+                         is left, and the rmdir to run once that shell is closed is printed
   forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments | ready | merge
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);

@@ -6,7 +6,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ### Fixed
 
-- `slipway worktree remove D<n>` no longer leaves an empty `<repo>-D<n>` folder behind on Windows, where the ship session's shell is inside it: it starts a hidden, detached node process that deletes that one empty folder once the shell lets go, retrying for up to 12 hours, and never a file or a folder that is not empty. Its line prints the `rmdir` that deletes the folder now, and says when no such process could be started; a folder left with files in it is said to be not empty, and nothing is started for it. `/slipway:ship` runs it from the worktree, without the `cd` the session was not allowed, and passes the command on (§4.5 step 9, §14).
+- `slipway worktree remove D<n>` no longer leaves the empty `<repo>-D<n>` folder behind on Windows unexplained, where the ship session's shell is inside it: the folder is left, and its line says something such as a shell is inside it and prints the `rmdir` that deletes it once that shell is closed. A folder left with files in it is said to be not empty, with no command. `/slipway:ship` runs it from the worktree, without the `cd` the session was not allowed, and passes the command on, to run after closing the session's shell (§4.5 step 9, §14).
 
 ## 0.3.0 — 2026-11-28
 

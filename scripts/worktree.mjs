@@ -1,8 +1,7 @@
 // `slipway worktree D<n>`: a lane's worktree, its copied files and its setup (docs/design.md §3.3, §4.2, §14).
 import { copyFileSync, existsSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { laneWorktree } from './config.mjs';
 import { mainRoot, showFile } from './git.mjs';
 import { branchOf, findLane, parseLaneArg } from './lane.mjs';
@@ -119,35 +118,16 @@ function laneBranchOf(root, main, dir, config, arg) {
   return (text && branchOf(parsePlan(text))) || lane.branch;
 }
 
-/** The waiter's defaults (D4 decisions): every 5 s for 12 hours, long enough for a ship session to be closed. */
-const WAITER = { script: fileURLToPath(new URL('./rmdir-later.mjs', import.meta.url)), every: 5000, limit: 12 * 60 * 60 * 1000 };
-
 /** The one command that deletes the empty folder `dir`, quoted for the platform's shell. */
 export function rmdirCommand(dir, platform = process.platform) {
   return platform === 'win32' ? `rmdir "${dir}"` : `rmdir '${dir.replaceAll("'", "'\\''")}'`;
 }
 
 /**
- * Start the waiter on `dir`: a node process detached from this one, hidden, its stdio ignored and its handle
- * unref'd, run from `cwd` (never the folder itself). Returns whether it started.
- */
-function startWaiter(dir, cwd, { script, every, limit }) {
-  if (!existsSync(script)) return false;
-  try {
-    const child = spawn(process.execPath, [script, dir, String(every), String(limit)], { cwd, detached: true, stdio: 'ignore', windowsHide: true });
-    child.on('error', () => {});
-    child.unref();
-    return child.pid !== undefined;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a
- * worktree with changes. A folder that cannot go yet is left to a waiter; `waiter` overrides its script and timing.
+ * worktree with changes. A folder that cannot go yet is left, with the command that deletes it printed.
  */
-export function removeWorktree(root, config, arg, { log = () => {}, waiter = {} } = {}) {
+export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
   const { n } = parseLaneArg(arg);
   const main = mainRoot(root);
   const dir = laneWorktree(config, main, n);
@@ -167,13 +147,10 @@ export function removeWorktree(root, config, arg, { log = () => {}, waiter = {} 
       try {
         rmdirSync(dir);
       } catch (err) {
-        // Files left in it, which git no longer tracks, are never deleted, and no waiter could delete it.
+        // Files left in it, which git no longer tracks, are never deleted, and no rmdir could delete it.
         if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') log(`left ${dir}: it is not empty, and neither it nor anything in it is deleted`);
-        else if (err.code !== 'ENOENT') {
-          // A shell inside it (Windows) holds it; a waiter deletes it once let go, and only while it is empty.
-          const lead = startWaiter(dir, main, { ...WAITER, ...waiter }) ? 'it is deleted once no shell is inside it' : 'no waiter could be started';
-          log(`left ${dir}: ${lead}; to delete it now, from outside it: ${rmdirCommand(dir)}`);
-        }
+        // A shell inside it (Windows) holds it; the operator deletes it once that shell is closed.
+        else if (err.code !== 'ENOENT') log(`left ${dir}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run: ${rmdirCommand(dir)}`);
       }
     }
     if (!existsSync(dir)) log(`removed ${dir}`);
