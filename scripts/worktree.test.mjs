@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { loadConfig } from './config.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
+import { removeWorktree, rmdirCommand } from './worktree.mjs';
 
 function ready(t, lane) {
   const repo = tempRepo(t, 'shop');
@@ -73,7 +78,71 @@ test('a shipped lane’s worktree and branch are removed, from the main checkout
   r = slipway(repo, ['worktree', 'remove', 'D8']);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(existsSync(wt8), false);
+  assert.doesNotMatch(r.stdout, /^left /m, 'a folder that goes at once is not left');
   assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
+});
+
+/** A lane whose worktree git has dropped while its emptied folder stays, as a Windows ship leaves it. */
+function droppedLane(t, n) {
+  const repo = ready(t, {});
+  assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
+  const wt = path.join(path.dirname(repo), `shop-D${n}`);
+  git(repo, 'worktree', 'remove', wt);
+  mkdirSync(wt);
+  return { repo, wt };
+}
+
+/**
+ * Hold the empty folder `dir` so rmdir fails, and return what lets it go. On Windows a process inside it holds it, as
+ * the ship session's shell does; elsewhere a parent folder no one may write to, since a cwd holds nothing there.
+ */
+async function hold(dir) {
+  if (process.platform === 'win32') {
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: dir, stdio: 'ignore' });
+    await once(holder, 'spawn');
+    return async () => {
+      if (holder.exitCode === null && holder.kill()) await once(holder, 'exit');
+    };
+  }
+  chmodSync(path.dirname(dir), 0o555);
+  return async () => chmodSync(path.dirname(dir), 0o755);
+}
+
+// Root may delete in a folder it cannot write to, so the POSIX hold holds nothing there.
+const NO_HOLD = process.platform !== 'win32' && process.getuid?.() === 0 && 'root ignores a read-only folder';
+
+test('worktree remove leaves a folder with files in it, says so, and prints no delete command', (t) => {
+  const { repo, wt } = droppedLane(t, 8);
+  writeFileSync(path.join(wt, 'untracked.txt'), 'kept\n');
+  const lines = [];
+  removeWorktree(repo, loadConfig(repo), 'D8', { log: (l) => lines.push(l) });
+  assert.ok(lines.includes(`left ${wt}: it is not empty, and neither it nor anything in it is deleted`), lines.join('\n'));
+  assert.doesNotMatch(lines.join('\n'), /rmdir/);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
+  assert.equal(readFileSync(path.join(wt, 'untracked.txt'), 'utf8'), 'kept\n');
+});
+
+test('worktree remove prints the delete command for a held folder', { skip: NO_HOLD }, async (t) => {
+  const { repo, wt } = droppedLane(t, 7);
+  const release = await hold(wt);
+  try {
+    const lines = [];
+    removeWorktree(repo, loadConfig(repo), 'D7', { log: (l) => lines.push(l) });
+    assert.ok(
+      lines.includes(`left ${wt}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run: ${rmdirCommand(wt)}`),
+      lines.join('\n'),
+    );
+    assert.equal(git(repo, 'branch', '--list', 'lane/D7'), '', 'the branch goes while the folder is held');
+  } finally {
+    await release();
+  }
+  await sleep(200);
+  assert.equal(existsSync(wt), true, 'nothing deletes it later; it stays for the printed command');
+});
+
+test('the delete command is quoted for the platform it runs on', () => {
+  assert.equal(rmdirCommand('C:\\Users\\me\\shop-D4', 'win32'), 'rmdir "C:\\Users\\me\\shop-D4"');
+  assert.equal(rmdirCommand("/home/me/o'shop-D4", 'linux'), "rmdir '/home/me/o'\\''shop-D4'");
 });
 
 /** ready(t) with a bare origin that has main, tracked, and a second clone that has moved origin's main on. */

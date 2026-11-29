@@ -118,7 +118,15 @@ function laneBranchOf(root, main, dir, config, arg) {
   return (text && branchOf(parsePlan(text))) || lane.branch;
 }
 
-/** Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a worktree with changes. */
+/** The one command that deletes the empty folder `dir`, quoted for the platform's shell. */
+export function rmdirCommand(dir, platform = process.platform) {
+  return platform === 'win32' ? `rmdir "${dir}"` : `rmdir '${dir.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a
+ * worktree with changes. A folder that cannot go yet is left, with the command that deletes it printed.
+ */
 export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
   const { n } = parseLaneArg(arg);
   const main = mainRoot(root);
@@ -138,8 +146,11 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
     if (existsSync(dir)) {
       try {
         rmdirSync(dir);
-      } catch {
-        log(`left ${dir}: it is in use or not empty; delete it when no shell is inside it`);
+      } catch (err) {
+        // Files left in it, which git no longer tracks, are never deleted, and no rmdir could delete it.
+        if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') log(`left ${dir}: it is not empty, and neither it nor anything in it is deleted`);
+        // A shell inside it (Windows) holds it; the operator deletes it once that shell is closed.
+        else if (err.code !== 'ENOENT') log(`left ${dir}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run: ${rmdirCommand(dir)}`);
       }
     }
     if (!existsSync(dir)) log(`removed ${dir}`);
