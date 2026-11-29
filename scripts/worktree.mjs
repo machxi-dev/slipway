@@ -166,10 +166,14 @@ export function removeWorktree(root, config, arg, { log = () => {}, waiter = {} 
     if (existsSync(dir)) {
       try {
         rmdirSync(dir);
-      } catch {
-        // A shell inside it (Windows) holds it; a waiter deletes it once let go, and only while it is empty.
-        const lead = startWaiter(dir, main, { ...WAITER, ...waiter }) ? 'it is deleted once no shell is inside it' : 'no waiter could be started';
-        log(`left ${dir}: ${lead}; to delete it now, from outside it: ${rmdirCommand(dir)}`);
+      } catch (err) {
+        // Files left in it, which git no longer tracks, are never deleted, and no waiter could delete it.
+        if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') log(`left ${dir}: it is not empty, and neither it nor anything in it is deleted`);
+        else if (err.code !== 'ENOENT') {
+          // A shell inside it (Windows) holds it; a waiter deletes it once let go, and only while it is empty.
+          const lead = startWaiter(dir, main, { ...WAITER, ...waiter }) ? 'it is deleted once no shell is inside it' : 'no waiter could be started';
+          log(`left ${dir}: ${lead}; to delete it now, from outside it: ${rmdirCommand(dir)}`);
+        }
       }
     }
     if (!existsSync(dir)) log(`removed ${dir}`);

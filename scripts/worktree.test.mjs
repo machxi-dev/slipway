@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.mjs';
@@ -83,61 +84,110 @@ test('a shipped lane’s worktree and branch are removed, from the main checkout
   assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
 });
 
-/**
- * A lane whose worktree git has dropped while its folder stays held. On Linux and macOS a file in it is the only way
- * to make rmdir fail, so the file stands in for the shell a Windows ship session keeps inside it.
- */
-function heldLane(t, n) {
+/** A lane whose worktree git has dropped while its emptied folder stays, as a Windows ship leaves it. */
+function droppedLane(t, n) {
   const repo = ready(t, {});
   assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
   const wt = path.join(path.dirname(repo), `shop-D${n}`);
   git(repo, 'worktree', 'remove', wt);
   mkdirSync(wt);
-  const hold = path.join(wt, 'hold.txt');
-  writeFileSync(hold, 'held\n');
-  return { repo, wt, hold };
+  return { repo, wt };
 }
 
-async function until(done, ms = 10000) {
+/**
+ * Hold the empty folder `dir` so rmdir fails, and return what lets it go. On Windows a process inside it holds it, as
+ * the ship session's shell does; elsewhere a parent folder no one may write to, since a cwd holds nothing there.
+ */
+async function hold(dir) {
+  if (process.platform === 'win32') {
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: dir, stdio: 'ignore' });
+    await once(holder, 'spawn');
+    return async () => {
+      if (holder.exitCode === null && holder.kill()) await once(holder, 'exit');
+    };
+  }
+  chmodSync(path.dirname(dir), 0o555);
+  return async () => chmodSync(path.dirname(dir), 0o755);
+}
+
+// Root may delete in a folder it cannot write to, so the POSIX hold holds nothing there.
+const NO_HOLD = process.platform !== 'win32' && process.getuid?.() === 0 && 'root ignores a read-only folder';
+
+async function until(done, ms) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (done()) return true;
   return done();
 }
 
-test('worktree remove leaves a waiter that deletes the held folder once it is let go', async (t) => {
-  const { repo, wt, hold } = heldLane(t, 6);
-  const lines = [];
-  removeWorktree(repo, loadConfig(repo), 'D6', { log: (l) => lines.push(l), waiter: { every: 20, limit: 20000 } });
-  assert.ok(lines.includes(`left ${wt}: it is deleted once no shell is inside it; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
-  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '', 'the branch goes while the folder waits');
-  await sleep(200);
-  assert.equal(existsSync(hold), true, 'the waiter deletes no file');
-  rmSync(hold);
-  assert.equal(await until(() => !existsSync(wt)), true, `${wt} is deleted once let go`);
+test('worktree remove leaves a waiter that deletes the held folder once it is let go', { skip: NO_HOLD }, async (t) => {
+  const { repo, wt } = droppedLane(t, 6);
+  const release = await hold(wt);
+  try {
+    const lines = [];
+    // The waiter's limit is the test's wait, so it never outlives the test and holds the temporary repository.
+    removeWorktree(repo, loadConfig(repo), 'D6', { log: (l) => lines.push(l), waiter: { every: 20, limit: 5000 } });
+    assert.ok(lines.includes(`left ${wt}: it is deleted once no shell is inside it; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
+    assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '', 'the branch goes while the folder waits');
+    await sleep(200);
+    assert.equal(existsSync(wt), true, 'held, it stays');
+  } finally {
+    await release();
+  }
+  assert.equal(await until(() => !existsSync(wt), 5000), true, `${wt} is deleted once let go`);
 });
 
 test('the waiter never deletes a folder that is not empty', async (t) => {
   const parent = path.dirname(tempRepo(t));
-  const dir = path.join(parent, 'full');
-  mkdirSync(path.join(dir, 'sub'), { recursive: true });
-  writeFileSync(path.join(dir, 'sub', 'file.txt'), 'kept\n');
-  const child = spawn(process.execPath, [WAITER, dir, '20', '300'], { cwd: parent, stdio: 'ignore' });
-  const code = await new Promise((resolve) => child.on('exit', resolve));
-  assert.equal(code, 0, 'it exits at its time limit');
-  assert.equal(readFileSync(path.join(dir, 'sub', 'file.txt'), 'utf8'), 'kept\n', 'it never recurses');
-  // Gone already: it exits at once.
-  const gone = spawn(process.execPath, [WAITER, path.join(parent, 'gone'), '20', '60000'], { cwd: parent, stdio: 'ignore' });
+  const dir = path.join(parent, 'one-file');
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, 'file.txt'), 'kept\n');
+  const waiter = spawn(process.execPath, [WAITER, dir, '20', '5000'], { cwd: parent, stdio: 'ignore' });
+  const exited = once(waiter, 'exit');
+  await sleep(200);
+  assert.equal(readFileSync(path.join(dir, 'file.txt'), 'utf8'), 'kept\n', 'it deletes no file');
+  rmSync(path.join(dir, 'file.txt'));
+  assert.equal(await until(() => !existsSync(dir), 5000), true, 'emptied, the folder goes');
+  assert.deepEqual(await exited, [0, null]);
+  // Never emptied: it exits at its time limit, and never recurses.
+  const full = path.join(parent, 'full');
+  mkdirSync(path.join(full, 'sub'), { recursive: true });
+  writeFileSync(path.join(full, 'sub', 'file.txt'), 'kept\n');
+  assert.deepEqual(await once(spawn(process.execPath, [WAITER, full, '20', '300'], { cwd: parent, stdio: 'ignore' }), 'exit'), [0, null]);
+  assert.equal(readFileSync(path.join(full, 'sub', 'file.txt'), 'utf8'), 'kept\n');
+  // Gone already: it exits at once, well before its limit.
   const started = Date.now();
-  assert.equal(await new Promise((resolve) => gone.on('exit', resolve)), 0);
+  assert.deepEqual(await once(spawn(process.execPath, [WAITER, path.join(parent, 'gone'), '20', '60000'], { cwd: parent, stdio: 'ignore' }), 'exit'), [0, null]);
   assert.ok(Date.now() - started < 30000, 'a folder that is gone ends the wait');
 });
 
-test('worktree remove prints the delete command when no waiter can take the folder', (t) => {
-  const { repo, wt, hold } = heldLane(t, 7);
+test('worktree remove leaves a folder with files in it, says so, and starts no waiter', async (t) => {
+  const { repo, wt } = droppedLane(t, 8);
+  writeFileSync(path.join(wt, 'untracked.txt'), 'kept\n');
+  // A stand-in waiter that only says it ran.
+  const script = path.join(path.dirname(repo), 'says-it-ran.mjs');
+  writeFileSync(script, "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[2] + '.started', '');\n");
   const lines = [];
-  removeWorktree(repo, loadConfig(repo), 'D7', { log: (l) => lines.push(l), waiter: { script: path.join(repo, 'no-such-waiter.mjs') } });
-  assert.ok(lines.includes(`left ${wt}: no waiter could be started; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
-  assert.equal(existsSync(hold), true);
-  assert.equal(git(repo, 'branch', '--list', 'lane/D7'), '');
+  removeWorktree(repo, loadConfig(repo), 'D8', { log: (l) => lines.push(l), waiter: { script } });
+  assert.ok(lines.includes(`left ${wt}: it is not empty, and neither it nor anything in it is deleted`), lines.join('\n'));
+  assert.doesNotMatch(lines.join('\n'), /deleted once|rmdir/);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
+  await sleep(500);
+  assert.equal(existsSync(`${wt}.started`), false, 'no waiter was started');
+  assert.equal(readFileSync(path.join(wt, 'untracked.txt'), 'utf8'), 'kept\n');
+});
+
+test('worktree remove prints the delete command when no waiter can take the folder', { skip: NO_HOLD }, async (t) => {
+  const { repo, wt } = droppedLane(t, 7);
+  const release = await hold(wt);
+  try {
+    const lines = [];
+    removeWorktree(repo, loadConfig(repo), 'D7', { log: (l) => lines.push(l), waiter: { script: path.join(repo, 'no-such-waiter.mjs') } });
+    assert.ok(lines.includes(`left ${wt}: no waiter could be started; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
+    assert.equal(git(repo, 'branch', '--list', 'lane/D7'), '');
+  } finally {
+    await release();
+  }
+  await sleep(200);
+  assert.equal(existsSync(wt), true, 'no waiter, so it stays for the printed command');
 });
 
 test('the delete command is quoted for the platform it runs on', () => {
