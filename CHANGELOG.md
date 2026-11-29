@@ -2,6 +2,12 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
 
+## Unreleased
+
+### Fixed
+
+- `slipway worktree remove D<n>` no longer leaves an empty `<repo>-D<n>` folder behind on Windows, where the ship session's shell is inside it: it starts a hidden, detached node process that deletes that one empty folder once the shell lets go, retrying for up to 12 hours, and never a file or a folder that is not empty. Its line prints the `rmdir` that deletes the folder now, and says when no such process could be started. `/slipway:ship` runs it from the worktree, without the `cd` the session was not allowed, and passes the command on (§4.5 step 9, §14).
+
 ## 0.3.0 — 2026-11-28
 
 ### Added

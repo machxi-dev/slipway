@@ -1,8 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { git, slipway, tempRepo } from './testing.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { loadConfig } from './config.mjs';
+import { git, PLUGIN_ROOT, slipway, tempRepo } from './testing.mjs';
+import { removeWorktree, rmdirCommand } from './worktree.mjs';
+
+const WAITER = path.join(PLUGIN_ROOT, 'scripts', 'rmdir-later.mjs');
 
 function ready(t, lane) {
   const repo = tempRepo(t, 'shop');
@@ -73,7 +79,70 @@ test('a shipped lane’s worktree and branch are removed, from the main checkout
   r = slipway(repo, ['worktree', 'remove', 'D8']);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(existsSync(wt8), false);
+  assert.doesNotMatch(r.stdout, /^left /m, 'a folder that goes at once starts no waiter');
   assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
+});
+
+/**
+ * A lane whose worktree git has dropped while its folder stays held. On Linux and macOS a file in it is the only way
+ * to make rmdir fail, so the file stands in for the shell a Windows ship session keeps inside it.
+ */
+function heldLane(t, n) {
+  const repo = ready(t, {});
+  assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
+  const wt = path.join(path.dirname(repo), `shop-D${n}`);
+  git(repo, 'worktree', 'remove', wt);
+  mkdirSync(wt);
+  const hold = path.join(wt, 'hold.txt');
+  writeFileSync(hold, 'held\n');
+  return { repo, wt, hold };
+}
+
+async function until(done, ms = 10000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (done()) return true;
+  return done();
+}
+
+test('worktree remove leaves a waiter that deletes the held folder once it is let go', async (t) => {
+  const { repo, wt, hold } = heldLane(t, 6);
+  const lines = [];
+  removeWorktree(repo, loadConfig(repo), 'D6', { log: (l) => lines.push(l), waiter: { every: 20, limit: 20000 } });
+  assert.ok(lines.includes(`left ${wt}: it is deleted once no shell is inside it; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
+  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '', 'the branch goes while the folder waits');
+  await sleep(200);
+  assert.equal(existsSync(hold), true, 'the waiter deletes no file');
+  rmSync(hold);
+  assert.equal(await until(() => !existsSync(wt)), true, `${wt} is deleted once let go`);
+});
+
+test('the waiter never deletes a folder that is not empty', async (t) => {
+  const parent = path.dirname(tempRepo(t));
+  const dir = path.join(parent, 'full');
+  mkdirSync(path.join(dir, 'sub'), { recursive: true });
+  writeFileSync(path.join(dir, 'sub', 'file.txt'), 'kept\n');
+  const child = spawn(process.execPath, [WAITER, dir, '20', '300'], { cwd: parent, stdio: 'ignore' });
+  const code = await new Promise((resolve) => child.on('exit', resolve));
+  assert.equal(code, 0, 'it exits at its time limit');
+  assert.equal(readFileSync(path.join(dir, 'sub', 'file.txt'), 'utf8'), 'kept\n', 'it never recurses');
+  // Gone already: it exits at once.
+  const gone = spawn(process.execPath, [WAITER, path.join(parent, 'gone'), '20', '60000'], { cwd: parent, stdio: 'ignore' });
+  const started = Date.now();
+  assert.equal(await new Promise((resolve) => gone.on('exit', resolve)), 0);
+  assert.ok(Date.now() - started < 30000, 'a folder that is gone ends the wait');
+});
+
+test('worktree remove prints the delete command when no waiter can take the folder', (t) => {
+  const { repo, wt, hold } = heldLane(t, 7);
+  const lines = [];
+  removeWorktree(repo, loadConfig(repo), 'D7', { log: (l) => lines.push(l), waiter: { script: path.join(repo, 'no-such-waiter.mjs') } });
+  assert.ok(lines.includes(`left ${wt}: no waiter could be started; to delete it now, from outside it: ${rmdirCommand(wt)}`), lines.join('\n'));
+  assert.equal(existsSync(hold), true);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D7'), '');
+});
+
+test('the delete command is quoted for the platform it runs on', () => {
+  assert.equal(rmdirCommand('C:\\Users\\me\\shop-D4', 'win32'), 'rmdir "C:\\Users\\me\\shop-D4"');
+  assert.equal(rmdirCommand("/home/me/o'shop-D4", 'linux'), "rmdir '/home/me/o'\\''shop-D4'");
 });
 
 /** ready(t) with a bare origin that has main, tracked, and a second clone that has moved origin's main on. */
