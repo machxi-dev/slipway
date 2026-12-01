@@ -192,6 +192,30 @@ test('the step builder has no Skill or Agent tool', () => {
   for (const tool of ['Skill', 'Agent', 'Task']) assert.ok(!tools.includes(tool), `agents/step-builder.md has the ${tool} tool`);
 });
 
+test('no skill, agent, template or hook runs worktree clean (D5)', () => {
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const files = ['skills', 'agents', 'templates', 'hooks'].map((d) => path.join(PLUGIN_ROOT, d)).filter(existsSync).flatMap(walk);
+  // A hook's own scripts too: whatever hooks.json runs from the plugin.
+  const hooks = path.join(PLUGIN_ROOT, 'hooks', 'hooks.json');
+  if (existsSync(hooks)) {
+    for (const m of readFileSync(hooks, 'utf8').matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\s]+)/g)) files.push(path.join(PLUGIN_ROOT, m[1]));
+  }
+  const ship = path.join(PLUGIN_ROOT, 'skills', 'ship', 'SKILL.md');
+  const named = [];
+  for (const file of files) {
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        if (/worktree\s+clean/.test(line)) named.push({ file, line, at: `${path.relative(PLUGIN_ROOT, file)}:${i + 1}` });
+      });
+  }
+  const outside = named.filter((n) => n.file !== ship || !/^9\. \*\*Clean up\.\*\*/.test(n.line));
+  assert.deepEqual(outside.map((n) => n.at), [], 'worktree clean is named only in ship step 9');
+  assert.equal(named.length, 1, 'ship step 9 gives worktree clean to the operator');
+  assert.match(named[0].line, /giving the operator `slipway worktree clean D<n>`/, 'step 9 gives it to the operator');
+  assert.match(named[0].line, /the ship never runs it/, 'step 9 says the ship never runs it');
+});
+
 test('no skill, agent or template names a build tool or runs `sh -c` (§3.3, §11)', () => {
   const dirs = ['skills', 'agents', 'templates', 'hooks'].map((d) => path.join(PLUGIN_ROOT, d)).filter(existsSync);
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));

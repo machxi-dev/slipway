@@ -1,11 +1,12 @@
 // `slipway worktree D<n>`: a lane's worktree, its copied files and its setup (docs/design.md §3.3, §4.2, §14).
-import { copyFileSync, existsSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { laneWorktree } from './config.mjs';
-import { mainRoot, showFile } from './git.mjs';
+import { listFiles, mainRoot, showFile } from './git.mjs';
 import { branchOf, findLane, parseLaneArg } from './lane.mjs';
-import { parsePlan, planName } from './plan.mjs';
+import { SHIPPED_HEADER, readRows } from './ledger.mjs';
+import { listPlans, parsePlan, planName, statusWord } from './plan.mjs';
 import { localComments } from './forge.mjs';
 import { slipwayEnv } from './run.mjs';
 
@@ -123,6 +124,73 @@ export function rmdirCommand(dir, platform = process.platform) {
   return platform === 'win32' ? `rmdir "${dir}"` : `rmdir '${dir.replaceAll("'", "'\\''")}'`;
 }
 
+/** What a held folder's line says: what holds it, and `worktree clean` to run once that has let it go. */
+const heldLine = (main, n) =>
+  `it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run slipway worktree clean D${n} from ${main}`;
+
+/**
+ * The shipped lanes' numbers, in order: a row in SHIPPED.md or a plan whose status is shipped, in the checkout `root`
+ * or on the local default branch, which a main checkout on another branch has the lane's merge on. Nothing is fetched.
+ */
+export function shippedLanes(root, config) {
+  const main = mainRoot(root);
+  const dir = config.docs.plans.replaceAll('\\', '/').replace(/\/+$/, '');
+  const ref = config.defaultBranch;
+  const shippedFile = path.join(root, config.docs.plans, 'SHIPPED.md');
+  const nums = new Set();
+  for (const text of [existsSync(shippedFile) ? readFileSync(shippedFile, 'utf8') : '', showFile(main, ref, `${dir}/SHIPPED.md`) ?? '']) {
+    for (const r of readRows(text, SHIPPED_HEADER)) nums.add(r.n);
+  }
+  for (const p of listPlans(path.join(root, config.docs.plans))) if (statusWord(p.plan.header.Status) === 'shipped') nums.add(p.n);
+  for (const f of listFiles(main, ref, dir)) {
+    const m = /^D(\d+)\.md$/.exec(f);
+    if (!m || nums.has(Number(m[1]))) continue;
+    const text = showFile(main, ref, `${dir}/${f}`);
+    if (text !== null && statusWord(parsePlan(text).header.Status) === 'shipped') nums.add(Number(m[1]));
+  }
+  return [...nums].sort((a, b) => a - b);
+}
+
+/**
+ * `slipway worktree clean [D<n>]`, the operator's alone (§4.5 step 9, §14): delete the empty folder a shipped lane's
+ * worktree left, at the path lane.worktree gives, with one rmdir. A folder with anything in it, one something holds and
+ * one git still lists are left, each said so. Nothing recurses, no file is deleted, and git is only read.
+ */
+export function cleanWorktrees(root, config, arg, { log = () => {} } = {}) {
+  const main = mainRoot(root);
+  const shipped = shippedLanes(root, config);
+  let lanes = shipped;
+  if (arg !== undefined) {
+    const { n, k } = parseLaneArg(arg);
+    if (k !== null) throw usage(`"${arg}" is a step; name the lane as D<n>`);
+    if (!shipped.includes(n)) throw usage(`D${n} is not shipped: no row in SHIPPED.md and no shipped plan, here or on ${config.defaultBranch}`);
+    lanes = [n];
+  }
+  let found = 0;
+  for (const n of lanes) {
+    const dir = laneWorktree(config, main, n);
+    if (!existsSync(dir)) continue;
+    found++;
+    if (registered(main, dir)) {
+      log(`left ${dir}: git still lists it as a worktree; run slipway worktree remove D${n}`);
+      continue;
+    }
+    if (!statSync(dir).isDirectory()) {
+      log(`left ${dir}: it is not a folder, and it is not deleted`);
+      continue;
+    }
+    try {
+      rmdirSync(dir);
+      log(`removed ${dir}`);
+    } catch (err) {
+      if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') log(`left ${dir}: it is not empty, and neither it nor anything in it is deleted`);
+      // Gone since it was found: nothing to say.
+      else if (err.code !== 'ENOENT') log(`left ${dir}: ${heldLine(main, n)} again`);
+    }
+  }
+  if (!found) log(`nothing to clean: ${arg === undefined ? 'no shipped lane has a worktree folder' : `D${lanes[0]} has no worktree folder`}`);
+}
+
 /**
  * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a
  * worktree with changes. A folder that cannot go yet is left, with the command that deletes it printed.
@@ -149,8 +217,9 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
       } catch (err) {
         // Files left in it, which git no longer tracks, are never deleted, and no rmdir could delete it.
         if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') log(`left ${dir}: it is not empty, and neither it nor anything in it is deleted`);
-        // A shell inside it (Windows) holds it; the operator deletes it once that shell is closed.
-        else if (err.code !== 'ENOENT') log(`left ${dir}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run: ${rmdirCommand(dir)}`);
+        // A shell inside it (Windows) holds it; the operator deletes it once that shell is closed, with
+        // `worktree clean`, or with the rmdir from a terminal that has no slipway on its PATH.
+        else if (err.code !== 'ENOENT') log(`left ${dir}: ${heldLine(main, lane.n)}, or without slipway: ${rmdirCommand(dir)}`);
       }
     }
     if (!existsSync(dir)) log(`removed ${dir}`);
