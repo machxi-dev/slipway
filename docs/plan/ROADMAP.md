@@ -5,11 +5,18 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 ## Tracks
 
 - **Maintenance** — follow-ups left from shipped versions: stale docs, flaky tests. D1.
-- **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4.
+- **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4, D5.
 
 ## Planned
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
+
+### D5 — slipway worktree clean for shipped lanes' folders
+
+A command the operator runs to delete the empty folders shipped lanes' worktrees left behind, never run by a skill; ship prints it at its end.
+
+- Needs: D4 (shipped), whose `worktree remove` leaves a held folder with an `rmdir` to run.
+- Records: none.
 
 ## Candidates
 
