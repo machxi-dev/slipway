@@ -8,3 +8,4 @@ Rows move here from the ledger when `/slipway:ship` closes their lane.
 | [D2](D2.md) | Tool calls the permission layer allows, and the builder context counted | 2026-11-27 | https://github.com/machxi-dev/slipway/pull/24 |
 | [D3](D3.md) | Release, pull request and process record 0002 | 2026-11-28 | https://github.com/machxi-dev/slipway/pull/25 |
 | [D4](D4.md) | The lane worktree's folder removed after the ship on Windows | 2026-11-29 | https://github.com/machxi-dev/slipway/pull/26 |
+| [D5](D5.md) | slipway worktree clean for shipped lanes' folders | 2026-12-01 | https://github.com/machxi-dev/slipway/pull/27 |

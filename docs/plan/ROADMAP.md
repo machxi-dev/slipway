@@ -11,13 +11,6 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D5 — slipway worktree clean for shipped lanes' folders
-
-A command the operator runs to delete the empty folders shipped lanes' worktrees left behind, never run by a skill; ship prints it at its end.
-
-- Needs: D4 (shipped), whose `worktree remove` leaves a held folder with an `rmdir` to run.
-- Records: none.
-
 ## Candidates
 
 - PowerShell tool allow rules let `a; b` chains through, so the one-command rule is unenforced there; the pwsh parser once timed out on a plain `npm ci`.
@@ -25,3 +18,4 @@ A command the operator runs to delete the empty folders shipped lanes' worktrees
 - A ship fix-forward's commit says `Review: owed to the orchestrator`, though no review follows it.
 - `pr-open --plan` does not rebuild the body of a pull request that an older `pr-open` opened.
 - The D1–D3 lane measurements are not yet in `docs/measurements.md`.
+- `slipway worktree D<n>` run from the default branch, as scope does, cannot see a plan that is only on the lane branch, so it ignores the plan's `- Branch:` and makes a new `lane.branch` branch from the default branch (D5).
