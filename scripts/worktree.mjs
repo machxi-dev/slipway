@@ -1,5 +1,5 @@
 // `slipway worktree D<n>`: a lane's worktree, its copied files and its setup (docs/design.md §3.3, §4.2, §14).
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { laneWorktree } from './config.mjs';
@@ -169,14 +169,23 @@ export function cleanWorktrees(root, config, arg, { log = () => {} } = {}) {
   let found = 0;
   for (const n of lanes) {
     const dir = laneWorktree(config, main, n);
-    if (!existsSync(dir)) continue;
-    found++;
-    if (registered(main, dir)) {
-      log(`left ${dir}: git still lists it as a worktree; run slipway worktree remove D${n}`);
+    // lstat, not stat: a symlink or a Windows junction at the path is not the folder, and rmdir would remove the link.
+    let stat;
+    try {
+      stat = lstatSync(dir, { throwIfNoEntry: false });
+    } catch (err) {
+      found++;
+      log(`left ${dir}: it could not be read (${err.code ?? err.message}), and it is not deleted`);
       continue;
     }
-    if (!statSync(dir).isDirectory()) {
+    if (!stat) continue;
+    found++;
+    if (!stat.isDirectory()) {
       log(`left ${dir}: it is not a folder, and it is not deleted`);
+      continue;
+    }
+    if (registered(main, dir)) {
+      log(`left ${dir}: git still lists it as a worktree; run slipway worktree remove D${n}`);
       continue;
     }
     try {

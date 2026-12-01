@@ -195,11 +195,32 @@ test('the step builder has no Skill or Agent tool', () => {
 test('no skill, agent, template or hook runs worktree clean (D5)', () => {
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
   const files = ['skills', 'agents', 'templates', 'hooks'].map((d) => path.join(PLUGIN_ROOT, d)).filter(existsSync).flatMap(walk);
-  // A hook's own scripts too: whatever hooks.json runs from the plugin.
+  // A hook's own scripts too: whatever hooks.json runs from the plugin, and every module those import, followed through.
+  // None may reach worktree.mjs or cli.mjs (which dispatches to it), call cleanWorktrees, or spawn `worktree clean`.
   const hooks = path.join(PLUGIN_ROOT, 'hooks', 'hooks.json');
-  if (existsSync(hooks)) {
-    for (const m of readFileSync(hooks, 'utf8').matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\s]+)/g)) files.push(path.join(PLUGIN_ROOT, m[1]));
+  const queue = existsSync(hooks) ? [...readFileSync(hooks, 'utf8').matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\s]+)/g)].map((m) => path.join(PLUGIN_ROOT, m[1])) : [];
+  const reached = new Set();
+  const banned = [path.join(PLUGIN_ROOT, 'scripts', 'worktree.mjs'), path.join(PLUGIN_ROOT, 'scripts', 'cli.mjs')];
+  const runs = [];
+  while (queue.length) {
+    const file = queue.shift();
+    if (reached.has(file)) continue;
+    reached.add(file);
+    const rel = path.relative(PLUGIN_ROOT, file);
+    if (banned.includes(file)) {
+      runs.push(`${rel} is reached from a hook`);
+      continue;
+    }
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    if (/\bcleanWorktrees\b|['"]worktree['"]\s*,\s*['"]clean['"]/.test(text)) runs.push(`${rel} runs worktree clean`);
+    if (/\.m?js$/.test(file)) {
+      for (const m of text.matchAll(/(?:\bfrom|\bimport\s*\(?)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push(path.resolve(path.dirname(file), m[1]));
+    }
+    files.push(file);
   }
+  assert.ok(reached.size > 1 || !existsSync(hooks), 'the hook scripts and their imports are read');
+  assert.deepEqual(runs, [], 'no hook reaches worktree clean');
   const ship = path.join(PLUGIN_ROOT, 'skills', 'ship', 'SKILL.md');
   const named = [];
   for (const file of files) {

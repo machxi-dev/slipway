@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
@@ -170,6 +170,26 @@ test('worktree clean leaves a folder that is not empty, one git still lists, and
   assert.equal(existsSync(wt8), true, 'a lane not shipped is not looked at');
   assert.equal(git(repo, 'worktree', 'list', '--porcelain'), before, 'git is only read');
   assert.notEqual(git(repo, 'branch', '--list', 'lane/D6'), '');
+});
+
+test('worktree clean leaves a link or a file at the lane’s path, and the folder a link points to', (t) => {
+  const repo = ready(t, {});
+  const parent = path.dirname(repo);
+  const target = path.join(parent, 'elsewhere');
+  mkdirSync(target);
+  const wt6 = path.join(parent, 'shop-D6');
+  // A junction on Windows needs no administrator; a directory symlink elsewhere.
+  symlinkSync(target, wt6, process.platform === 'win32' ? 'junction' : 'dir');
+  const wt7 = path.join(parent, 'shop-D7');
+  writeFileSync(wt7, 'a file\n');
+  shippedPlan(repo, 6);
+  shippedPlan(repo, 7);
+  const r = clean(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `left ${wt6}: it is not a folder, and it is not deleted\nleft ${wt7}: it is not a folder, and it is not deleted\n`);
+  assert.ok(lstatSync(wt6).isSymbolicLink(), 'the link stays');
+  assert.equal(existsSync(target), true, 'the folder it points to stays');
+  assert.equal(readFileSync(wt7, 'utf8'), 'a file\n');
 });
 
 test('worktree clean leaves a held folder, to be run again once it is let go', { skip: NO_HOLD }, async (t) => {
