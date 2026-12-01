@@ -2,6 +2,16 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
 
+## 0.4.0 — 2026-12-01
+
+### Added
+
+- `slipway worktree clean [D<n>]`, the operator's command, which no skill, agent, template or hook runs: it deletes, with one `rmdir` each, the empty folders that shipped lanes' worktrees left, or `D<n>`'s alone, refusing a lane not shipped. A lane is shipped by its row in `SHIPPED.md` or its plan's status, in the checkout it runs from or on the default branch. A folder with anything in it, one a shell still holds, and one git still lists as a worktree are left, each said so; it changes nothing in git and fetches nothing (§14).
+
+### Changed
+
+- `slipway worktree remove D<n>` names `slipway worktree clean D<n>` for a folder a shell holds, to run from the main checkout once that shell is closed, with the `rmdir` after it for a terminal without `slipway`; `/slipway:ship` ends by giving the operator that command instead of the `rmdir`, and never runs it (§4.5 step 9, §14).
+
 ## 0.3.1 — 2026-11-29
 
 ### Fixed

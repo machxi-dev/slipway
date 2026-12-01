@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
+import { SHIPPED_HEADER, setRow, shippedLine } from './ledger.mjs';
 import { removeWorktree, rmdirCommand } from './worktree.mjs';
 
 function ready(t, lane) {
@@ -82,14 +83,19 @@ test('a shipped lane’s worktree and branch are removed, from the main checkout
   assert.equal(git(repo, 'branch', '--list', 'lane/D8'), '');
 });
 
-/** A lane whose worktree git has dropped while its emptied folder stays, as a Windows ship leaves it. */
-function droppedLane(t, n) {
-  const repo = ready(t, {});
+/** In `repo`, lane n's worktree dropped by git while its emptied folder stays, as a Windows ship leaves it. */
+function dropFolder(repo, n) {
   assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
   const wt = path.join(path.dirname(repo), `shop-D${n}`);
   git(repo, 'worktree', 'remove', wt);
   mkdirSync(wt);
-  return { repo, wt };
+  return wt;
+}
+
+/** A lane whose worktree git has dropped while its emptied folder stays, in a repository of its own. */
+function droppedLane(t, n) {
+  const repo = ready(t, {});
+  return { repo, wt: dropFolder(repo, n) };
 }
 
 /**
@@ -111,6 +117,129 @@ async function hold(dir) {
 // Root may delete in a folder it cannot write to, so the POSIX hold holds nothing there.
 const NO_HOLD = process.platform !== 'win32' && process.getuid?.() === 0 && 'root ignores a read-only folder';
 
+const plansDir = (repo) => path.join(repo, loadConfig(repo).docs.plans);
+
+/** Lane n shipped by its plan's status, in `repo`'s checkout. */
+function shippedPlan(repo, n) {
+  writeFileSync(path.join(plansDir(repo), `D${n}.md`), `# D${n}. A lane\n\n- Status: shipped 2026-12-01\n- Records: none\n- CI: off\n- Branch: \`lane/D${n}\`\n`);
+}
+
+/** Lane n shipped by its row in SHIPPED.md, in `repo`'s checkout. */
+function shippedRow(repo, n) {
+  const file = path.join(plansDir(repo), 'SHIPPED.md');
+  writeFileSync(file, setRow(readFileSync(file, 'utf8'), { n, title: 'A lane', date: '2026-12-01', pr: '' }, SHIPPED_HEADER, shippedLine));
+}
+
+const clean = (repo, ...args) => slipway(repo, ['worktree', 'clean', ...args]);
+
+test("worktree clean deletes the empty folder a shipped lane's worktree left", (t) => {
+  const { repo, wt } = droppedLane(t, 8);
+  shippedPlan(repo, 8);
+  const wt9 = dropFolder(repo, 9);
+  shippedRow(repo, 9);
+  let r = clean(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `removed ${wt}\nremoved ${wt9}\n`);
+  assert.equal(existsSync(wt), false);
+  assert.equal(existsSync(wt9), false);
+  assert.ok(existsSync(repo), 'the main checkout stays');
+  r = clean(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, 'nothing to clean: no shipped lane has a worktree folder\n');
+});
+
+test('worktree clean leaves a folder that is not empty, one git still lists, and one of a lane not shipped', (t) => {
+  const repo = ready(t, {});
+  assert.equal(slipway(repo, ['worktree', 'D6']).code, 0);
+  const wt6 = path.join(path.dirname(repo), 'shop-D6');
+  const wt7 = dropFolder(repo, 7);
+  writeFileSync(path.join(wt7, 'untracked.txt'), 'kept\n');
+  const wt8 = dropFolder(repo, 8);
+  shippedPlan(repo, 6);
+  shippedRow(repo, 7);
+  const before = git(repo, 'worktree', 'list', '--porcelain');
+  const r = clean(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(
+    r.stdout,
+    `left ${wt6}: git still lists it as a worktree; run slipway worktree remove D6\n` +
+      `left ${wt7}: it is not empty, and neither it nor anything in it is deleted\n`,
+  );
+  assert.equal(git(wt6, 'rev-parse', '--abbrev-ref', 'HEAD'), 'lane/D6', 'the worktree is untouched');
+  assert.equal(readFileSync(path.join(wt7, 'untracked.txt'), 'utf8'), 'kept\n');
+  assert.equal(existsSync(wt8), true, 'a lane not shipped is not looked at');
+  assert.equal(git(repo, 'worktree', 'list', '--porcelain'), before, 'git is only read');
+  assert.notEqual(git(repo, 'branch', '--list', 'lane/D6'), '');
+});
+
+test('worktree clean leaves a link or a file at the lane’s path, and the folder a link points to', (t) => {
+  const repo = ready(t, {});
+  const parent = path.dirname(repo);
+  const target = path.join(parent, 'elsewhere');
+  mkdirSync(target);
+  const wt6 = path.join(parent, 'shop-D6');
+  // A junction on Windows needs no administrator; a directory symlink elsewhere.
+  symlinkSync(target, wt6, process.platform === 'win32' ? 'junction' : 'dir');
+  const wt7 = path.join(parent, 'shop-D7');
+  writeFileSync(wt7, 'a file\n');
+  shippedPlan(repo, 6);
+  shippedPlan(repo, 7);
+  const r = clean(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `left ${wt6}: it is not a folder, and it is not deleted\nleft ${wt7}: it is not a folder, and it is not deleted\n`);
+  assert.ok(lstatSync(wt6).isSymbolicLink(), 'the link stays');
+  assert.equal(existsSync(target), true, 'the folder it points to stays');
+  assert.equal(readFileSync(wt7, 'utf8'), 'a file\n');
+});
+
+test('worktree clean leaves a held folder, to be run again once it is let go', { skip: NO_HOLD }, async (t) => {
+  const { repo, wt } = droppedLane(t, 7);
+  shippedPlan(repo, 7);
+  const release = await hold(wt);
+  try {
+    const r = clean(repo, 'D7');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(
+      r.stdout,
+      `left ${wt}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run slipway worktree clean D7 from ${repo} again\n`,
+    );
+    assert.equal(existsSync(wt), true);
+  } finally {
+    await release();
+  }
+  const r = clean(repo, 'D7');
+  assert.equal(r.stdout, `removed ${wt}\n`);
+  assert.equal(existsSync(wt), false);
+});
+
+test('worktree clean D<n> looks at that lane only, and refuses a lane not shipped', (t) => {
+  const repo = ready(t, {});
+  const wt6 = dropFolder(repo, 6);
+  const wt7 = dropFolder(repo, 7);
+  const wt9 = dropFolder(repo, 9);
+  // Shipped on the default branch only: the main checkout is on a branch cut before the ship.
+  shippedPlan(repo, 6);
+  shippedRow(repo, 7);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'ship D6 and D7');
+  git(repo, 'checkout', '-q', '-b', 'elsewhere', 'HEAD~1');
+  assert.equal(existsSync(path.join(plansDir(repo), 'D6.md')), false);
+  let r = clean(repo, 'D6');
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `removed ${wt6}\n`);
+  assert.equal(existsSync(wt7), true, 'another shipped lane’s folder is not looked at');
+  r = clean(repo, 'D6');
+  assert.equal(r.stdout, 'nothing to clean: D6 has no worktree folder\n');
+  r = clean(repo, 'D9');
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /D9 is not shipped/);
+  assert.equal(existsSync(wt9), true);
+  r = clean(repo, 'D7.1');
+  assert.equal(r.code, 2);
+  r = clean(repo, 'D7');
+  assert.equal(r.stdout, `removed ${wt7}\n`);
+});
+
 test('worktree remove leaves a folder with files in it, says so, and prints no delete command', (t) => {
   const { repo, wt } = droppedLane(t, 8);
   writeFileSync(path.join(wt, 'untracked.txt'), 'kept\n');
@@ -122,14 +251,16 @@ test('worktree remove leaves a folder with files in it, says so, and prints no d
   assert.equal(readFileSync(path.join(wt, 'untracked.txt'), 'utf8'), 'kept\n');
 });
 
-test('worktree remove prints the delete command for a held folder', { skip: NO_HOLD }, async (t) => {
+test('worktree remove names worktree clean for a held folder, with the rmdir after it', { skip: NO_HOLD }, async (t) => {
   const { repo, wt } = droppedLane(t, 7);
   const release = await hold(wt);
   try {
     const lines = [];
     removeWorktree(repo, loadConfig(repo), 'D7', { log: (l) => lines.push(l) });
     assert.ok(
-      lines.includes(`left ${wt}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run: ${rmdirCommand(wt)}`),
+      lines.includes(
+        `left ${wt}: it could not be deleted because something, such as a shell, is inside it; close any shell inside it, then run slipway worktree clean D7 from ${repo}, or without slipway: ${rmdirCommand(wt)}`,
+      ),
       lines.join('\n'),
     );
     assert.equal(git(repo, 'branch', '--list', 'lane/D7'), '', 'the branch goes while the folder is held');

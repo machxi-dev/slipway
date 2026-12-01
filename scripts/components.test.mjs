@@ -192,6 +192,51 @@ test('the step builder has no Skill or Agent tool', () => {
   for (const tool of ['Skill', 'Agent', 'Task']) assert.ok(!tools.includes(tool), `agents/step-builder.md has the ${tool} tool`);
 });
 
+test('no skill, agent, template or hook runs worktree clean (D5)', () => {
+  const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+  const files = ['skills', 'agents', 'templates', 'hooks'].map((d) => path.join(PLUGIN_ROOT, d)).filter(existsSync).flatMap(walk);
+  // A hook's own scripts too: whatever hooks.json runs from the plugin, and every module those import, followed through.
+  // None may reach worktree.mjs or cli.mjs (which dispatches to it), call cleanWorktrees, or spawn `worktree clean`.
+  const hooks = path.join(PLUGIN_ROOT, 'hooks', 'hooks.json');
+  const queue = existsSync(hooks) ? [...readFileSync(hooks, 'utf8').matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"\s]+)/g)].map((m) => path.join(PLUGIN_ROOT, m[1])) : [];
+  const reached = new Set();
+  const banned = [path.join(PLUGIN_ROOT, 'scripts', 'worktree.mjs'), path.join(PLUGIN_ROOT, 'scripts', 'cli.mjs')];
+  const runs = [];
+  while (queue.length) {
+    const file = queue.shift();
+    if (reached.has(file)) continue;
+    reached.add(file);
+    const rel = path.relative(PLUGIN_ROOT, file);
+    if (banned.includes(file)) {
+      runs.push(`${rel} is reached from a hook`);
+      continue;
+    }
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, 'utf8');
+    if (/\bcleanWorktrees\b|['"]worktree['"]\s*,\s*['"]clean['"]/.test(text)) runs.push(`${rel} runs worktree clean`);
+    if (/\.m?js$/.test(file)) {
+      for (const m of text.matchAll(/(?:\bfrom|\bimport\s*\(?)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push(path.resolve(path.dirname(file), m[1]));
+    }
+    files.push(file);
+  }
+  assert.ok(reached.size > 1 || !existsSync(hooks), 'the hook scripts and their imports are read');
+  assert.deepEqual(runs, [], 'no hook reaches worktree clean');
+  const ship = path.join(PLUGIN_ROOT, 'skills', 'ship', 'SKILL.md');
+  const named = [];
+  for (const file of files) {
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        if (/worktree\s+clean/.test(line)) named.push({ file, line, at: `${path.relative(PLUGIN_ROOT, file)}:${i + 1}` });
+      });
+  }
+  const outside = named.filter((n) => n.file !== ship || !/^9\. \*\*Clean up\.\*\*/.test(n.line));
+  assert.deepEqual(outside.map((n) => n.at), [], 'worktree clean is named only in ship step 9');
+  assert.equal(named.length, 1, 'ship step 9 gives worktree clean to the operator');
+  assert.match(named[0].line, /giving the operator `slipway worktree clean D<n>`/, 'step 9 gives it to the operator');
+  assert.match(named[0].line, /the ship never runs it/, 'step 9 says the ship never runs it');
+});
+
 test('no skill, agent or template names a build tool or runs `sh -c` (§3.3, §11)', () => {
   const dirs = ['skills', 'agents', 'templates', 'hooks'].map((d) => path.join(PLUGIN_ROOT, d)).filter(existsSync);
   const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
