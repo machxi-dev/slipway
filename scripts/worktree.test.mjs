@@ -464,6 +464,17 @@ test('worktree D<n> from the default branch checks out the branch a plan on orig
   assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '', 'lane.branch is not cut');
   // Again: the worktree on that branch is reused.
   assert.equal(slipway(repo, ['worktree', 'D6']).code, 0);
+  // A local branch of that name whose own tip has no plan naming it, while origin's has: the stale tip is refused.
+  const eight = planBranch(repo, 'claude/thread-eight', 8);
+  git(repo, 'branch', 'claude/thread-eight', 'main');
+  r = slipway(repo, ['worktree', 'D8']);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stderr, /claude\/thread-eight here has no plan naming it for D8, and origin\/claude\/thread-eight has/);
+  assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D8')), false, 'no worktree on the stale tip');
+  git(repo, 'branch', '-q', '-D', 'claude/thread-eight');
+  r = slipway(repo, ['worktree', 'D8']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(path.join(path.dirname(repo), 'shop-D8'), 'rev-parse', 'HEAD'), eight);
   // A local branch whose own plan names it, with origin out of reach.
   const local = planBranch(repo, 'claude/thread-seven', 7, { local: true });
   git(repo, 'remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git'));
@@ -478,11 +489,21 @@ test('worktree D<n> refuses when two branches\' plans name different branches fo
   const repo = withOrigin(t);
   planBranch(repo, 'claude/thread-a', 6);
   planBranch(repo, 'claude/thread-b', 6, { local: true });
-  const r = slipway(repo, ['worktree', 'D6']);
+  let r = slipway(repo, ['worktree', 'D6']);
   assert.equal(r.code, 2, r.stdout);
-  assert.match(r.stderr, /D6 has a plan naming its own branch on each of claude\/thread-b and claude\/thread-a; correct the plan on the branch that is not D6's/);
+  assert.match(
+    r.stderr,
+    /D6's plans name different branches: claude\/thread-b \(on claude\/thread-b\) and claude\/thread-a \(on origin\/claude\/thread-a\); correct the plans that do not name D6's branch/,
+  );
   assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D6')), false, 'no worktree is made');
   assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '');
+  // A plan on one branch naming a branch that is nowhere is refused, not cut as lane.branch.
+  planBranch(repo, 'claude/thread-copy', 9, { names: 'claude/thread-gone' });
+  r = slipway(repo, ['worktree', 'D9']);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stderr, /D9's plan \(on origin\/claude\/thread-copy\) names claude\/thread-gone, which is neither here nor on origin/);
+  assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D9')), false);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D9'), '');
 });
 
 test('worktree D<n> cuts lane.branch from the default branch when no plan names a branch', (t) => {

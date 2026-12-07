@@ -3,8 +3,8 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { laneWorktree, loadConfig } from './config.mjs';
-import { listFiles, mainRoot, showFile } from './git.mjs';
-import { branchOf, findLane, parseLaneArg, remoteLanes } from './lane.mjs';
+import { listFiles, mainRoot, remoteBranches, showFile } from './git.mjs';
+import { branchOf, findLane, parseLaneArg } from './lane.mjs';
 import { SHIPPED_HEADER, readRows } from './ledger.mjs';
 import { listPlans, parsePlan, planName, statusWord } from './plan.mjs';
 import { localComments } from './forge.mjs';
@@ -31,31 +31,42 @@ function registered(main, dir) {
 }
 
 /**
- * The lane's branch where the checkout `root` has no plan for it (§14): the branch whose own plan for the lane names it
- * in `- Branch:`, among the local branches, then origin's lane branches (fetched, or read as they are here when the
- * fetch fails). Two such branches are refused, both named; with none, lane.branch.
+ * The lane's branch where the checkout `root` has no plan for it (§14): the branch the lane's plan names in `- Branch:`
+ * on the local branches and origin's (fetched, or read as they are here when the fetch fails); lane.branch only when no
+ * plan names one. Refused, naming the branches: plans naming different branches; a named branch neither here nor on
+ * origin; a local branch whose own plan does not name it where origin's copy of it does, since that local tip is stale.
  */
 function planBranch(root, config, lane) {
   const file = path.posix.join(config.docs.plans.replaceAll('\\', '/'), planName(lane.n));
-  const names = (ref, branch) => {
+  const heads = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).stdout ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((r) => r.startsWith('refs/heads/'))
+    .map((r) => r.slice('refs/heads/'.length));
+  const remote = remoteBranches(root).filter((b) => b !== 'HEAD');
+  // What the lane's plan on each branch names: [{ at, names }], `at` the branch here or `origin/<branch>`.
+  const plans = [];
+  for (const [at, ref] of [...heads.map((b) => [b, `refs/heads/${b}`]), ...remote.map((b) => [`origin/${b}`, `refs/remotes/origin/${b}`])]) {
     const text = showFile(root, ref, file);
-    return text !== null && branchOf(parsePlan(text)) === branch;
-  };
-  const found = [];
-  const heads = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).stdout ?? '').split('\n').map((l) => l.trim());
-  for (const ref of heads) {
-    if (!ref.startsWith('refs/heads/')) continue;
-    const branch = ref.slice('refs/heads/'.length);
-    if (branch !== config.defaultBranch && names(ref, branch)) found.push(branch);
+    const names = text === null ? null : branchOf(parsePlan(text));
+    if (names) plans.push({ at, names });
   }
-  for (const r of remoteLanes(root, config)) {
-    const branch = r.ref.slice('refs/remotes/origin/'.length);
-    if (r.n === lane.n && !found.includes(branch) && names(r.ref, branch)) found.push(branch);
+  const named = [...new Set(plans.map((p) => p.names))];
+  if (!named.length) return lane.branch;
+  const where = (b) => plans.filter((p) => p.names === b).map((p) => p.at).join(', ');
+  const again = 'then run this again';
+  if (named.length > 1) {
+    const list = named.map((b) => `${b} (on ${where(b)})`).join(' and ');
+    throw usage(`D${lane.n}'s plans name different branches: ${list}; correct the plans that do not name D${lane.n}'s branch, ${again}`);
   }
-  if (found.length > 1) {
-    throw usage(`D${lane.n} has a plan naming its own branch on each of ${found.join(' and ')}; correct the plan on the branch that is not D${lane.n}'s, then run this again`);
+  const [branch] = named;
+  const here = heads.includes(branch);
+  if (!here && !remote.includes(branch)) throw usage(`D${lane.n}'s plan (on ${where(branch)}) names ${branch}, which is neither here nor on origin; correct the plan or push ${branch}, ${again}`);
+  const own = (at) => plans.some((p) => p.at === at);
+  if (here && !own(branch) && own(`origin/${branch}`)) {
+    throw usage(`${branch} here has no plan naming it for D${lane.n}, and origin/${branch} has: ${branch} here is behind or apart from origin's; bring it up to origin/${branch}, or delete it here, ${again}`);
   }
-  return found[0] ?? lane.branch;
+  return branch;
 }
 
 /**

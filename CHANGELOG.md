@@ -6,7 +6,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ### Fixed
 
-- `slipway worktree D<n>` run from a checkout without the lane's plan, as the main checkout on the default branch, takes the lane's branch from the plan that names it in `- Branch:`, on a local branch or on origin, and checks that branch out, instead of cutting `lane.branch` from the default branch beside it. Two branches whose plans each name their own are refused, both named; `lane.branch` is cut only when no plan names a branch for the lane (§14).
+- `slipway worktree D<n>` run from a checkout without the lane's plan, as the main checkout on the default branch, takes the lane's branch from the plan that names it in `- Branch:`, on a local branch or on origin, and checks that branch out, instead of cutting `lane.branch` from the default branch beside it. Plans naming different branches, a named branch neither here nor on origin, and a local branch whose plan does not name it where origin's copy does are refused, the branches named; `lane.branch` is cut only when no plan on any branch names a branch for the lane (§14).
 - `slipway worktree clean [D<n>]` run from inside a shipped lane's emptied folder, which the shell it runs in holds, names the main checkout beside it to run it from after leaving the folder, deletes nothing and exits non-zero, instead of failing with `not inside a git repository` (§14).
 
 ## 0.4.0 — 2026-12-01
