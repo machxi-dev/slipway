@@ -9,7 +9,7 @@ import { acceptRecord, newRecord } from './records.mjs';
 import { addRow, findLane, generateLedger, nextDeliverable, overlapWarnings, parseLaneArg, setStatus, shipRow, stepBrief } from './lane.mjs';
 import { digest } from './digest.mjs';
 import { docsCheck } from './docs-check.mjs';
-import { cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
+import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
 import { TARGET, fixedLoad, formatReport } from './report.mjs';
@@ -43,12 +43,14 @@ const USAGE = `usage: slipway <verb> [args]
                          --check exits 1 when it is over the 40 KB target
   digest [--check]       write the digests from the accepted records' rules (or say which are stale)
   docs-check             the ledger, plans, decisions, records, digests, specs and byte budgets
-  worktree [D<n>]        make the lane's worktree, copy lane.copy into it and run lane.setup
+  worktree [D<n>]        make the lane's worktree on its plan's branch (here, or on a branch here or on
+                         origin), copy lane.copy into it and run lane.setup
   worktree remove D<n>   remove a shipped lane's worktree and branch; a folder a shell still holds
                          is left, with worktree clean (and an rmdir) to run once that shell is closed
   worktree clean [D<n>]  the operator's command, run by no skill: delete the empty folders shipped
                          lanes' worktrees left (or D<n>'s); a folder not empty, held or still a
-                         worktree is left and said so
+                         worktree is left and said so; run from inside such a folder, it names the
+                         main checkout to run it from, and deletes nothing
   forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments | ready | merge
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);
@@ -248,6 +250,8 @@ const verbs = {
     return 0;
   },
   async worktree(args, { cwd, pluginRoot, out }) {
+    // From inside a shipped lane's emptied folder, which the shell running this holds: where to run it from instead.
+    if (args[0] === 'clean' && args.length <= 2 && !repoRoot(cwd)) throw new UsageError(cleanOutside(cwd, args[1]));
     const { root, config } = setup(cwd);
     if (args[0] === 'remove') {
       if (args.length !== 2) throw new UsageError('usage: slipway worktree remove D<n>');
