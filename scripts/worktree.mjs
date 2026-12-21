@@ -1,9 +1,9 @@
 // `slipway worktree D<n>`: a lane's worktree, its copied files and its setup (docs/design.md §3.3, §4.2, §14).
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { laneWorktree } from './config.mjs';
-import { listFiles, mainRoot, showFile } from './git.mjs';
+import { laneWorktree, loadConfig } from './config.mjs';
+import { listFiles, mainRoot, remoteBranches, showFile } from './git.mjs';
 import { branchOf, findLane, parseLaneArg } from './lane.mjs';
 import { SHIPPED_HEADER, readRows } from './ledger.mjs';
 import { listPlans, parsePlan, planName, statusWord } from './plan.mjs';
@@ -14,18 +14,59 @@ const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' })
 const git = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 const ok = (cwd, args) => git(cwd, args).status === 0;
 
+/** A path as compared with another: real (macOS /var is /private/var), and without case on Windows. */
+const norm = (p) => {
+  let r = path.resolve(p);
+  try {
+    r = realpathSync.native(r);
+  } catch {}
+  return process.platform === 'win32' ? r.toLowerCase() : r;
+};
+
 /** Whether git still lists `dir` as one of the repository's worktrees. */
 function registered(main, dir) {
-  // git prints the real path; the lane's may run through a symlink (macOS /var is /private/var).
-  const norm = (p) => {
-    let r = path.resolve(p);
-    try {
-      r = realpathSync.native(r);
-    } catch {}
-    return process.platform === 'win32' ? r.toLowerCase() : r;
-  };
+  // git prints the real path; the lane's may run through a symlink.
   const out = git(main, ['worktree', 'list', '--porcelain']).stdout ?? '';
   return out.split('\n').some((l) => l.startsWith('worktree ') && norm(l.slice(9)) === norm(dir));
+}
+
+/**
+ * The lane's branch where the checkout `root` has no plan for it (§14): the branch the lane's plan names in `- Branch:`
+ * on the local branches and origin's (fetched, or read as they are here when the fetch fails); lane.branch only when no
+ * plan names one. Refused, naming the branches: plans naming different branches; a named branch neither here nor on
+ * origin; a local branch whose own plan does not name it where origin's copy of it does, since that local tip is stale.
+ */
+function planBranch(root, config, lane) {
+  const file = path.posix.join(config.docs.plans.replaceAll('\\', '/'), planName(lane.n));
+  const heads = (git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).stdout ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((r) => r.startsWith('refs/heads/'))
+    .map((r) => r.slice('refs/heads/'.length));
+  const remote = remoteBranches(root).filter((b) => b !== 'HEAD');
+  // What the lane's plan on each branch names: [{ at, names }], `at` the branch here or `origin/<branch>`.
+  const plans = [];
+  for (const [at, ref] of [...heads.map((b) => [b, `refs/heads/${b}`]), ...remote.map((b) => [`origin/${b}`, `refs/remotes/origin/${b}`])]) {
+    const text = showFile(root, ref, file);
+    const names = text === null ? null : branchOf(parsePlan(text));
+    if (names) plans.push({ at, names });
+  }
+  const named = [...new Set(plans.map((p) => p.names))];
+  if (!named.length) return lane.branch;
+  const where = (b) => plans.filter((p) => p.names === b).map((p) => p.at).join(', ');
+  const again = 'then run this again';
+  if (named.length > 1) {
+    const list = named.map((b) => `${b} (on ${where(b)})`).join(' and ');
+    throw usage(`D${lane.n}'s plans name different branches: ${list}; correct the plans that do not name D${lane.n}'s branch, ${again}`);
+  }
+  const [branch] = named;
+  const here = heads.includes(branch);
+  if (!here && !remote.includes(branch)) throw usage(`D${lane.n}'s plan (on ${where(branch)}) names ${branch}, which is neither here nor on origin; correct the plan or push ${branch}, ${again}`);
+  const own = (at) => plans.some((p) => p.at === at);
+  if (here && !own(branch) && own(`origin/${branch}`)) {
+    throw usage(`${branch} here has no plan naming it for D${lane.n}, and origin/${branch} has: ${branch} here is behind or apart from origin's; bring it up to origin/${branch}, or delete it here, ${again}`);
+  }
+  return branch;
 }
 
 /**
@@ -33,7 +74,9 @@ function registered(main, dir) {
  * is the lane.setup exit code, or null when it did not run. `log` receives progress lines.
  */
 export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } = {}) {
-  const lane = findLane(root, config, arg);
+  const found = findLane(root, config, arg);
+  // Run from a checkout without the lane's plan, as the main checkout on the default branch: the plan on a branch says.
+  const lane = found.plan ? found : { ...found, branch: planBranch(root, config, found) };
   const main = mainRoot(root);
   const dir = laneWorktree(config, main, lane.n);
   const out = { path: dir, branch: lane.branch, created: false, copied: [], skipped: [], setup: null };
@@ -198,6 +241,49 @@ export function cleanWorktrees(root, config, arg, { log = () => {} } = {}) {
     }
   }
   if (!found) log(`nothing to clean: ${arg === undefined ? 'no shipped lane has a worktree folder' : `D${lanes[0]} has no worktree folder`}`);
+}
+
+/** The lane whose lane.worktree, in the main checkout `main`, is the folder `here` (compared as norm gives it), or null. */
+function laneOfFolder(config, main, here) {
+  const mark = '\u0001';
+  const pattern = path.resolve(main, config.lane.worktree.replace('{n}', mark).replaceAll('{repo}', path.basename(main)));
+  const [before, after] = (process.platform === 'win32' ? pattern.toLowerCase() : pattern).split(mark);
+  if (!here.startsWith(before) || !here.endsWith(after) || here.length < before.length + after.length) return null;
+  const n = here.slice(before.length, here.length - after.length);
+  return /^(0|[1-9]\d*)$/.test(n) ? Number(n) : null;
+}
+
+/**
+ * `slipway worktree clean [D<n>]` run from a folder no git repository holds, as a shipped lane's emptied folder that
+ * the shell this runs in is inside (§14). Nothing is deleted, since that shell is what holds it. Returns the line to
+ * print: `worktree clean` to run from the main checkout beside the folder whose lane.worktree gives it, once the shell
+ * has left it; without the checkout where no folder beside it is one.
+ */
+export function cleanOutside(cwd, arg) {
+  const want = arg === undefined ? null : parseLaneArg(arg).n;
+  const here = norm(cwd);
+  let real = path.resolve(cwd);
+  try {
+    real = realpathSync.native(real);
+  } catch {}
+  const parent = path.dirname(real);
+  let entries = [];
+  try {
+    entries = readdirSync(parent, { withFileTypes: true });
+  } catch {}
+  for (const e of entries.filter((d) => d.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+    const main = path.join(parent, e.name);
+    if (!lstatSync(path.join(main, '.git'), { throwIfNoEntry: false })?.isDirectory()) continue;
+    let config;
+    try {
+      config = loadConfig(main);
+    } catch {
+      continue;
+    }
+    const n = laneOfFolder(config, main, here);
+    if (n !== null) return `run slipway worktree clean D${n} from ${main}, after leaving this folder`;
+  }
+  return `run slipway worktree clean ${want === null ? 'D<n>' : `D${want}`}, after leaving this folder`;
 }
 
 /**

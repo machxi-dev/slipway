@@ -192,7 +192,8 @@ test('worktree clean leaves a link or a file at the lane’s path, and the folde
   assert.equal(readFileSync(wt7, 'utf8'), 'a file\n');
 });
 
-test('worktree clean leaves a held folder, to be run again once it is let go', { skip: NO_HOLD }, async (t) => {
+// Both run bin/slipway, as the operator does; on Windows a process inside the folder holds it, as the ship's shell does.
+test('worktree clean run through the CLI from the main checkout leaves a held folder, and removes it once it is let go', { skip: NO_HOLD }, async (t) => {
   const { repo, wt } = droppedLane(t, 7);
   shippedPlan(repo, 7);
   const release = await hold(wt);
@@ -210,6 +211,40 @@ test('worktree clean leaves a held folder, to be run again once it is let go', {
   const r = clean(repo, 'D7');
   assert.equal(r.stdout, `removed ${wt}\n`);
   assert.equal(existsSync(wt), false);
+});
+
+test('worktree clean run through the CLI from inside the held folder names the main checkout, deletes nothing and exits non-zero', { skip: NO_HOLD }, async (t) => {
+  const { repo, wt } = droppedLane(t, 7);
+  shippedPlan(repo, 7);
+  // A folder beside it that is no main checkout, and one that is but whose lane.worktree is elsewhere, are passed over.
+  mkdirSync(path.join(path.dirname(repo), 'notes'));
+  const another = path.join(path.dirname(repo), 'another');
+  git(path.dirname(repo), 'init', '-q', another);
+  const config = { version: 1, tagPrefix: 'v', commands: { check: 'x', 'step-check': 'x', gate: 'x' }, lane: { worktree: '../elsewhere-D{n}' } };
+  writeFileSync(path.join(another, 'slipway.config.json'), JSON.stringify(config));
+  const release = await hold(wt);
+  try {
+    for (const args of [[], ['D7']]) {
+      const r = clean(wt, ...args);
+      assert.equal(r.code, 2, r.stdout);
+      assert.equal(r.stdout, '');
+      assert.equal(r.stderr, `slipway worktree: run slipway worktree clean D7 from ${repo}, after leaving this folder\n`);
+      assert.equal(existsSync(wt), true, 'nothing is deleted from inside it');
+    }
+    // Every other verb still says where it is.
+    assert.match(slipway(wt, ['worktree', 'D7']).stderr, /not inside a git repository/);
+  } finally {
+    await release();
+  }
+  assert.equal(existsSync(wt), true);
+  // No main checkout beside it: the same line without one.
+  const alone = path.join(path.dirname(repo), 'alone-D3');
+  mkdirSync(alone);
+  const r = clean(alone);
+  assert.equal(r.code, 2);
+  assert.equal(r.stderr, 'slipway worktree: run slipway worktree clean D<n>, after leaving this folder\n');
+  assert.equal(clean(alone, 'D3').stderr, 'slipway worktree: run slipway worktree clean D3, after leaving this folder\n');
+  assert.equal(existsSync(alone), true);
 });
 
 test('worktree clean D<n> looks at that lane only, and refuses a lane not shipped', (t) => {
@@ -334,6 +369,8 @@ test('worktree remove finds the plan’s branch from the main checkout on anothe
 
 test('worktree remove updates the default branch when the main checkout is on another branch', (t) => {
   const { repo, head } = behindOrigin(t);
+  // The lane was cut before origin's main moved on, where `elsewhere` is; worktree D6 would cut it from origin's now.
+  git(repo, 'branch', 'lane/D6');
   assert.equal(slipway(repo, ['worktree', 'D6']).code, 0);
   git(repo, 'checkout', '-q', '-b', 'elsewhere');
   const r = slipway(repo, ['worktree', 'remove', 'D6']);
@@ -381,6 +418,104 @@ test('a stale worktree entry that has the default branch is not pulled in; git�
   assert.match(r.stderr, /git fetch -q origin main:main: fatal: refusing to fetch into branch .*; nothing was removed/);
   assert.notEqual(git(repo, 'rev-parse', 'main'), head);
   assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D6')), true);
+});
+
+/** ready(t) with a bare origin that has main. */
+function withOrigin(t) {
+  const repo = ready(t, {});
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  git(path.dirname(repo), 'init', '-q', '--bare', origin);
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'push', '-q', '-u', 'origin', 'main');
+  return repo;
+}
+
+/**
+ * A branch from main whose plan for lane n names `names` in `- Branch:`. Pushed to origin and left neither here nor as
+ * a remote ref, unless `local`, when it is here only. Returns its tip.
+ */
+function planBranch(repo, branch, n, { names = branch, local = false } = {}) {
+  git(repo, 'checkout', '-q', '-b', branch, 'main');
+  writeFileSync(path.join(plansDir(repo), `D${n}.md`), `# D${n}. A lane\n\n- Status: in progress\n- Records: none\n- CI: off\n- Branch: \`${names}\`\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', `plan D${n} on ${branch}`);
+  const tip = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  if (!local) {
+    git(repo, 'push', '-q', 'origin', branch);
+    git(repo, 'branch', '-q', '-D', branch);
+    git(repo, 'update-ref', '-d', `refs/remotes/origin/${branch}`);
+  }
+  return tip;
+}
+
+test('worktree D<n> from the default branch checks out the branch a plan on origin names', (t) => {
+  const repo = withOrigin(t);
+  const tip = planBranch(repo, 'claude/thread-six', 6);
+  // A copy of D6's plan on another branch names that branch, not its own: it is not D6's branch.
+  planBranch(repo, 'claude/a-fix', 6, { names: 'claude/thread-six' });
+  assert.equal(git(repo, 'branch', '--list', '-a', '*thread-six*'), '', 'nothing here before the fetch');
+  let r = slipway(repo, ['worktree', 'D6']);
+  assert.equal(r.code, 0, r.stderr);
+  const wt = path.join(path.dirname(repo), 'shop-D6');
+  assert.match(r.stdout, /^worktree .* on claude\/thread-six$/m);
+  assert.equal(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'claude/thread-six');
+  assert.equal(git(wt, 'rev-parse', 'HEAD'), tip);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '', 'lane.branch is not cut');
+  // Again: the worktree on that branch is reused.
+  assert.equal(slipway(repo, ['worktree', 'D6']).code, 0);
+  // A local branch of that name whose own tip has no plan naming it, while origin's has: the stale tip is refused.
+  const eight = planBranch(repo, 'claude/thread-eight', 8);
+  git(repo, 'branch', 'claude/thread-eight', 'main');
+  r = slipway(repo, ['worktree', 'D8']);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stderr, /claude\/thread-eight here has no plan naming it for D8, and origin\/claude\/thread-eight has/);
+  assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D8')), false, 'no worktree on the stale tip');
+  git(repo, 'branch', '-q', '-D', 'claude/thread-eight');
+  r = slipway(repo, ['worktree', 'D8']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(git(path.join(path.dirname(repo), 'shop-D8'), 'rev-parse', 'HEAD'), eight);
+  // A local branch whose own plan names it, with origin out of reach.
+  const local = planBranch(repo, 'claude/thread-seven', 7, { local: true });
+  git(repo, 'remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git'));
+  r = slipway(repo, ['worktree', 'D7']);
+  assert.equal(r.code, 0, r.stderr);
+  const wt7 = path.join(path.dirname(repo), 'shop-D7');
+  assert.equal(git(wt7, 'rev-parse', '--abbrev-ref', 'HEAD'), 'claude/thread-seven');
+  assert.equal(git(wt7, 'rev-parse', 'HEAD'), local);
+});
+
+test('worktree D<n> refuses when two branches\' plans name different branches for the lane, and names both', (t) => {
+  const repo = withOrigin(t);
+  planBranch(repo, 'claude/thread-a', 6);
+  planBranch(repo, 'claude/thread-b', 6, { local: true });
+  let r = slipway(repo, ['worktree', 'D6']);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(
+    r.stderr,
+    /D6's plans name different branches: claude\/thread-b \(on claude\/thread-b\) and claude\/thread-a \(on origin\/claude\/thread-a\); correct the plans that do not name D6's branch/,
+  );
+  assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D6')), false, 'no worktree is made');
+  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '');
+  // A plan on one branch naming a branch that is nowhere is refused, not cut as lane.branch.
+  planBranch(repo, 'claude/thread-copy', 9, { names: 'claude/thread-gone' });
+  r = slipway(repo, ['worktree', 'D9']);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stderr, /D9's plan \(on origin\/claude\/thread-copy\) names claude\/thread-gone, which is neither here nor on origin/);
+  assert.equal(existsSync(path.join(path.dirname(repo), 'shop-D9')), false);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D9'), '');
+});
+
+test('worktree D<n> cuts lane.branch from the default branch when no plan names a branch', (t) => {
+  const repo = withOrigin(t);
+  // Another lane's plan, on a branch here and on one on origin, says nothing of D6's branch.
+  planBranch(repo, 'claude/thread-seven', 7);
+  planBranch(repo, 'claude/thread-eight', 8, { local: true });
+  const r = slipway(repo, ['worktree', 'D6']);
+  assert.equal(r.code, 0, r.stderr);
+  const wt = path.join(path.dirname(repo), 'shop-D6');
+  assert.equal(git(wt, 'rev-parse', '--abbrev-ref', 'HEAD'), 'lane/D6');
+  assert.equal(git(wt, 'rev-parse', 'HEAD'), git(repo, 'rev-parse', 'origin/main'));
 });
 
 test('a new lane branch starts from the default branch, not from the checkout it is made in', (t) => {

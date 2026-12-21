@@ -5,7 +5,7 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 ## Tracks
 
 - **Maintenance** — follow-ups left from shipped versions: stale docs, flaky tests. D1.
-- **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4, D5.
+- **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4, D5, D6.
 
 ## Planned
 
@@ -18,4 +18,4 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 - A ship fix-forward's commit says `Review: owed to the orchestrator`, though no review follows it.
 - `pr-open --plan` does not rebuild the body of a pull request that an older `pr-open` opened.
 - The D1–D3 lane measurements are not yet in `docs/measurements.md`.
-- `slipway worktree D<n>` run from the default branch, as scope does, cannot see a plan that is only on the lane branch, so it ignores the plan's `- Branch:` and makes a new `lane.branch` branch from the default branch (D5).
+- `slipway lane D<n>` run from the default branch has the same gap D6 fixed for `worktree D<n>`: findLane reads the plan only from the checkout, so it says the lane has no plan while the plan is only on the lane branch (found opening D6).
