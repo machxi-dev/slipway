@@ -6,3 +6,4 @@ Decisions that would be expensive to reverse, one file each, named `<number>-<sl
 | --- | --- | --- |
 | [0001](0001-the-process.md) | The process | superseded |
 | [0002](0002-the-process.md) | The process | accepted |
+| [0003](0003-hooks-enforce-the-process-s-never-rules.md) | Hooks enforce the process's never rules | proposed |
