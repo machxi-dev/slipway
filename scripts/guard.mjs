@@ -1,7 +1,7 @@
 // The PreToolUse hook: refuses the tool calls the process's never rules forbid (record 0003, docs/design.md §3.2, §14).
 // It never fails a session: outside a Slipway repository, or on any error of its own, it prints nothing.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,7 +139,10 @@ export function gitCalls(command, shell, cwd) {
 
 const PUSH_VALUED = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 
-/** A push's forcing and its targets: { force, all, refspecs: [{ dst, plus }] }; dst null for the current branch. */
+/**
+ * A push's forcing and its targets: { force, all, refspecs: [{ src, dst, plus }] }; dst null for the current branch.
+ * `--mirror` force-updates every ref, so it forces as well as pushing all.
+ */
 export function readPush(args) {
   let force = false;
   let all = false;
@@ -152,7 +155,8 @@ export function readPush(args) {
     }
     if (PUSH_VALUED.has(a)) i++;
     else if (/^--force(-with-lease)?(=|$)/.test(a)) force = true;
-    else if (a === '--all' || a === '--mirror' || a === '--branches') all = true;
+    else if (a === '--mirror') force = all = true;
+    else if (a === '--all' || a === '--branches') all = true;
     else if (/^-[^-]/.test(a)) {
       if (/^-[a-z]*f/i.test(a)) force = true;
     } else if (!a.startsWith('-')) positional.push(a);
@@ -161,17 +165,97 @@ export function readPush(args) {
     const plus = r.startsWith('+');
     const spec = plus ? r.slice(1) : r;
     const colon = spec.lastIndexOf(':');
+    const src = colon < 0 ? spec : spec.slice(0, colon);
     let dst = colon < 0 ? spec : spec.slice(colon + 1);
     if (colon < 0 && dst === 'HEAD') dst = null;
-    if (dst !== null) dst = dst.replace(/^refs\/heads\//, '');
-    return { dst, plus };
+    return { src, dst, plus };
   });
   return { force, all, refspecs };
 }
 
+const fullRef = (r) => (r.startsWith('refs/') ? r : `refs/heads/${r}`);
+const shortBranch = (r) => r.replace(/^refs\/heads\//, '');
+const localBranches = (dir) => (tryGit(dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/']) ?? '').split('\n').filter(Boolean);
+
+/** The branches a wildcard refspec reaches on the remote: its source pattern read over the refs here, mapped to its destination. */
+function expandWildcard(dir, { src, dst }) {
+  const from = fullRef(src);
+  const to = fullRef(dst);
+  if (!from.includes('*')) return [];
+  const re = new RegExp(`^${from.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('(.*)')}$`);
+  const out = [];
+  for (const ref of (tryGit(dir, ['for-each-ref', '--format=%(refname)']) ?? '').split('\n')) {
+    const m = re.exec(ref);
+    if (!m) continue;
+    const mapped = to.replace('*', m[1]);
+    if (mapped.startsWith('refs/heads/')) out.push(shortBranch(mapped));
+  }
+  return out;
+}
+
+/** The branches a forcing push forces on the remote, the checked-out one being `branch`. */
+function forcedTargets(dir, push, branch) {
+  const targets = [];
+  if (push.all && push.force) targets.push(...localBranches(dir));
+  const forced = push.refspecs.filter((r) => push.force || r.plus);
+  for (const r of forced) {
+    if (r.dst === null) targets.push(branch);
+    else if (r.dst.includes('*')) targets.push(...expandWildcard(dir, r));
+    else targets.push(shortBranch(r.dst));
+  }
+  if (push.force && !push.all && !push.refspecs.length) targets.push(branch);
+  return targets;
+}
+
+/** A branch a command switches to that the guard cannot name, as `git switch -`. */
+const UNKNOWN = Symbol('unknown branch');
+/** No switch: the checkout stays on its branch. */
+const NONE = Symbol('no switch');
+
+const SWITCH_CREATE = new Set(['-c', '-C', '--create', '--force-create', '--orphan', '-b', '-B']);
+
+/**
+ * The branch a `git switch` or `git checkout` leaves the checkout on: a name, null when it detaches HEAD, UNKNOWN
+ * when it cannot be read, NONE when it checks out paths rather than a branch.
+ */
+function switchTarget(call) {
+  const { sub, args, dir } = call;
+  const positional = [];
+  let detach = false;
+  let track = false;
+  let paths = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const create = /^(--create|--force-create|--orphan)=(.+)$/.exec(a);
+    if (create) return create[2];
+    if (SWITCH_CREATE.has(a) && (sub === 'switch' || ['-b', '-B', '--orphan'].includes(a))) return args[i + 1] ?? UNKNOWN;
+    if (a === '--') {
+      paths = i + 1 < args.length;
+      break;
+    }
+    if (a === '-d' || a === '--detach') detach = true;
+    else if (a === '-t' || /^--track(=|$)/.test(a)) track = true;
+    else if (a === '-p' || a === '--patch' || a.startsWith('--pathspec-from-file')) return NONE;
+    else if (a === '-' || !a.startsWith('-')) positional.push(a);
+  }
+  if (detach) return null;
+  if (sub === 'checkout' && (paths || positional.length !== 1)) return NONE;
+  const p = positional[0];
+  if (p === undefined) return NONE;
+  if (p === '-') return UNKNOWN;
+  // `--track origin/foo` with no new name creates and switches to foo.
+  if (track) return p.replace(/^(refs\/remotes\/)?[^/]+\//, '');
+  if (sub === 'switch') return p;
+  // checkout: a local branch, else a commit it detaches at, else a branch origin has that it creates, else a path.
+  if (tryGit(dir, ['rev-parse', '-q', '--verify', `refs/heads/${p}`]) !== null) return p;
+  if (tryGit(dir, ['rev-parse', '-q', '--verify', `${p}^{commit}`]) !== null) return null;
+  if (tryGit(dir, ['rev-parse', '-q', '--verify', `refs/remotes/origin/${p}`]) !== null) return p;
+  return NONE;
+}
+
 /** True when a branch is a lane's: lane.branch matches it, or a plan names it in `- Branch:`, here or on its own ref. */
 function isLaneBranch(root, config, branch) {
-  if (!branch) return false;
+  if (typeof branch !== 'string' || !branch) return false;
   if (laneFromBranch(config, branch)) return true;
   const plansDir = path.join(root, config.docs.plans);
   if (listPlans(plansDir).some((p) => branchOf(p.plan) === branch)) return true;
@@ -195,26 +279,39 @@ const slipwayAt = (dir) => {
   }
 };
 
-/** Why a git call is refused, or null. */
-function refuseGit(call) {
-  if (call.sub !== 'push' && call.sub !== 'commit') return null;
-  const here = slipwayAt(call.dir);
-  if (!here) return null;
+/** Why a git push or commit is refused, or null; `branch` is the branch its checkout is on when it runs. */
+function refuseGit(call, here, branch) {
   const { root, config } = here;
-  const branch = currentBranch(call.dir);
   if (call.sub === 'commit') {
     if (branch !== config.defaultBranch) return null;
-    return `Slipway refuses this commit: the checkout at ${call.dir} is on the default branch ${config.defaultBranch}, and nothing is committed there but a ship's merge (record 0003; Branch-first). Commit on the lane's branch instead: switch to it, or work in its worktree from slipway worktree D<n>.`;
+    return `Slipway refuses this commit: the checkout at ${call.dir} is on the default branch ${config.defaultBranch}, and nothing is committed there but a ship's merge (Branch-first in record 0002; Guard in record 0003). Commit on the lane's branch instead: switch to it, or work in its worktree from slipway worktree D<n>.`;
   }
   const push = readPush(call.args);
   if (!push.force && !push.refspecs.some((r) => r.plus)) return null;
-  let targets;
-  if (push.all && push.force) targets = (tryGit(call.dir, ['for-each-ref', '--format=%(refname:short)', 'refs/heads/']) ?? '').split('\n').filter(Boolean);
-  else if (push.refspecs.length) targets = push.refspecs.filter((r) => push.force || r.plus).map((r) => r.dst ?? branch);
-  else targets = [branch];
-  const lane = targets.find((t) => isLaneBranch(root, config, t));
+  const lane = forcedTargets(call.dir, push, branch).find((t) => isLaneBranch(root, config, t));
   if (!lane) return null;
-  return `Slipway refuses this push: it forces the lane branch ${lane}, and a lane branch is never force-pushed (record 0003). Push without forcing: bring the branch up to date by merging, add a commit for what changed, and push again.`;
+  return `Slipway refuses this push: it forces the lane branch ${lane}, and a lane branch is never force-pushed (Guard in record 0003). Push without forcing: bring the branch up to date by merging, add a commit for what changed, and push again.`;
+}
+
+/** Why a command is refused, or null: its git calls in order, a switch or checkout moving its checkout's branch for the calls after it. */
+function refuseCommand(command, shell, cwd) {
+  const moved = new Map();
+  for (const call of gitCalls(command, shell, cwd)) {
+    const isSwitch = call.sub === 'switch' || call.sub === 'checkout';
+    if (!isSwitch && call.sub !== 'push' && call.sub !== 'commit') continue;
+    const here = slipwayAt(call.dir);
+    if (!here) continue;
+    // A checkout is its working tree's root: a `cd` into a subfolder and `-C` from outside reach the same one.
+    const key = here.root;
+    if (isSwitch) {
+      const to = switchTarget(call);
+      if (to !== NONE) moved.set(key, to);
+      continue;
+    }
+    const reason = refuseGit(call, here, moved.has(key) ? moved.get(key) : currentBranch(call.dir));
+    if (reason) return reason;
+  }
+  return null;
 }
 
 const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -222,17 +319,20 @@ const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toL
 /** Why an Edit or Write is refused, or null. */
 function refuseEdit(file, cwd) {
   if (typeof file !== 'string' || !file) return null;
-  const abs = path.resolve(cwd, nativePath(file));
+  const given = path.resolve(cwd, nativePath(file));
   // The file's own repository; the folder may not exist yet, so the nearest one that does.
-  let dir = path.dirname(abs);
+  let dir = path.dirname(given);
   while (!existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
   if (!statSync(dir).isDirectory()) return null;
   const here = slipwayAt(dir);
   if (!here) return null;
-  const rel = path.relative(here.root, abs).split(path.sep).join('/');
+  // git names the root with its links resolved (macOS's /var is /private/var), so the path is read the same way.
+  const abs = path.join(realpathSync.native(dir), path.relative(dir, given));
+  const root = realpathSync.native(here.root);
+  const rel = path.relative(root, abs).split(path.sep).join('/');
   const hit = digestFiles(here.config).find((f) => same(f, rel));
   if (!hit) return null;
-  return `Slipway refuses this edit: ${hit} is generated by slipway digest, and a digest is never edited by hand (record 0003). Change the record's ## Rules instead, then run slipway digest.`;
+  return `Slipway refuses this edit: ${hit} is generated by slipway digest, and a digest is never edited by hand (Digests in record 0002; Guard in record 0003). Change the record's ## Rules instead, then run slipway digest.`;
 }
 
 /** The hook's answer for one tool call: the reason it is refused, or null to let it through. */
@@ -241,12 +341,7 @@ export function guard(input) {
   const tool = input?.tool_name;
   const ti = input?.tool_input ?? {};
   if (tool === 'Bash' || tool === 'PowerShell') {
-    if (typeof ti.command !== 'string') return null;
-    for (const call of gitCalls(ti.command, tool, cwd)) {
-      const reason = refuseGit(call);
-      if (reason) return reason;
-    }
-    return null;
+    return typeof ti.command === 'string' ? refuseCommand(ti.command, tool, cwd) : null;
   }
   if (tool === 'Edit' || tool === 'Write') return refuseEdit(ti.file_path, cwd);
   return null;

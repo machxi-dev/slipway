@@ -6,7 +6,7 @@
 
 ## Context
 
-Three of the process's rules allow no exception: a lane branch is never force-pushed, nothing is committed on the default branch but the ship's merge, and a digest is never edited by hand ([0002](0002-the-process.md)). Today each is only a line of text in every session's context. Claude Code's own guidance (memory and best-practice docs, read 2026-12-21) says a rule with zero exceptions belongs in a hook or a permission rule, where it is enforced, not in prose, where it is a request. On this repository GitHub's rulesets protect the default branch, but nothing protects a lane branch, and a consuming repository may have no rulesets at all.
+Three of the process's rules allow no exception: a lane branch is never force-pushed, nothing is committed on the default branch but the ship's merge, and a digest is never edited by hand (in [0002](0002-the-process.md)'s rule lines when this was written; this record's Guard line states them now). Today each is only a line of text in every session's context. Claude Code's own guidance (memory and best-practice docs, read 2026-12-21) says a rule with zero exceptions belongs in a hook or a permission rule, where it is enforced, not in prose, where it is a request. On this repository GitHub's rulesets protect the default branch, but nothing protects a lane branch, and a consuming repository may have no rulesets at all.
 
 ## Decision
 
@@ -16,7 +16,7 @@ Three of the process's rules allow no exception: a lane branch is never force-pu
   - an Edit or Write to a file `slipway digest` writes.
 - **It refuses; it does not ask.** A refusal tells Claude which rule it hit, so it reroutes; a prompt would stall the headless build and ship runs. There is no switch in `slipway.config.json` to turn it off.
 - **It acts only in a Slipway repository.** Outside one, and on any error of its own, it prints nothing and the call goes on: a broken hook never stops a session.
-- **The rule lines stop restating what the hook enforces.** 0002's `## Rules`, and the process template, lose the clauses the hook now holds and keep the rest.
+- **The rule lines stop restating what the hook enforces.** 0002's `## Rules`, and the process template, lose the clauses the hook now holds and keep the rest. Amended 2026-12-21 (D7.1): this record's Guard line states the three rules once, so a rule line in force still says them where the hook misses a command's shape; in a repository `init` sets up, the process record's own text says them.
 - **It changes nothing of Claude Code's own** (design §3.1): no bundled command is hidden or hooked, and `/ship` stays Claude Code's.
 
 ## Consequences
@@ -35,4 +35,4 @@ Three of the process's rules allow no exception: a lane branch is never force-pu
 
 ## Rules
 
-- **Guard.** A refusal from Slipway's hook names a process rule: take the way it gives instead of reaching the same result another way.
+- **Guard.** A lane branch is never force-pushed, nothing is committed on the default branch but the ship's merge, and a digest is never edited by hand; a refusal from Slipway's hook names one of these: take the way it gives instead of reaching the same result another way.
