@@ -252,6 +252,8 @@ The process's prose measured about 2.5 bytes a token, not the four first assumed
 
 The records a step names and the spec are unchanged and are the right thing to spend tokens on.
 
+The 40 KB total is the one thing `--check` fails on. Below the total the report warns, one line each, when a part passes its share of the target: the step's text past 4 KB, the procedure past 4 KB, the process rules (the general digest, inside the always-on part) past 8 KB, and the area rules past 12 KB. A warning names the part, its bytes and its share; it says where the budget went, not that the step failed, as D6.1's 5 KB step showed. After the total the report lists the user's own memory, `~/.claude/CLAUDE.md` with its imports and the rules in `~/.claude/rules` without `paths:`, with their bytes, which every session loads but Slipway does not write, so it is shown and never counted. A last line names what the report cannot measure, Claude Code's own system prompt and tools, MCP tools, other plugins' skills and auto memory, and points to `/context all`, which shows them in a live session.
+
 ## 8. Decisions taken
 
 Each was put with a recommendation and taken as recommended, unless noted.
