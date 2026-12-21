@@ -1,11 +1,19 @@
 // A step builder's fixed load: what it reads before it reads code, in bytes, by part (docs/design.md §7).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { overlaps, pathGlobs, stepBrief } from './lane.mjs';
 import { linkedRecords } from './plan.mjs';
 
 /** v0.2's done-when (§9): a step's fixed load under 40 KB. */
 export const TARGET = 40 * 1024;
+/**
+ * Each part's share of the target in design §7; past one, the report warns, and the total still decides. The
+ * area share holds per area: each path-scoped rule the step reaches, one warning each.
+ */
+export const SHARES = { 'the step': 4096, procedure: 4096, 'process rules': 8192, 'area rules': 12288 };
+/** What loads in the builder's context that the report cannot see from the repository. */
+export const UNMEASURED = "Claude Code's own system prompt and tools, MCP tools, other plugins' skills, auto memory";
 /** Measured on v0.2's runs (docs/measurements.md): the process's prose comes to about 2.5 bytes a token. */
 export const BYTES_PER_TOKEN = 2.5;
 
@@ -75,37 +83,71 @@ export function imports(text) {
 }
 
 /**
- * A memory file and what it imports, recursively and once each, inside the repository.
- * Pushes { file, bytes } onto `files`; `seen` holds absolute paths already counted.
+ * A memory file and what it imports, recursively and once each, inside the repository unless `resolve` and
+ * `name` say otherwise. Pushes { file, bytes } onto `files`; `seen` holds absolute paths already counted.
  */
-function withImports(root, abs, { files, seen, depth = 0 }) {
+function withImports(root, abs, { files, seen, depth = 0, resolve = (from, imp) => importTarget(root, from, imp), name = (p) => posix(path.relative(root, p)) }) {
   if (seen.has(abs) || !isFile(abs)) return;
   seen.add(abs);
   // Frontmatter is settings, not context, in every memory file Claude Code reads.
   const text = body(readFileSync(abs, 'utf8'));
-  files.push({ file: posix(path.relative(root, abs)), bytes: Buffer.byteLength(text) });
+  files.push({ file: name(abs), bytes: Buffer.byteLength(text) });
   if (depth >= MAX_IMPORT_DEPTH) return;
   for (const imp of imports(text)) {
-    const target = importTarget(root, abs, imp);
-    if (target) withImports(root, target, { files, seen, depth: depth + 1 });
+    const target = resolve(abs, imp);
+    if (target) withImports(root, target, { files, seen, depth: depth + 1, resolve, name });
   }
 }
 
 const isFile = (abs) => existsSync(abs) && statSync(abs).isFile();
+/** A sentence's closing punctuation is not part of an import's path. */
+const candidates = (imp) => [imp, imp.replace(/[.,;:!?)]+$/, '')];
 
-/** Where an import points, inside the repository; a sentence's closing punctuation is not part of the path. */
+/** Where an import points, inside the repository. */
 function importTarget(root, from, imp) {
   if (imp.startsWith('~')) return null; // a user's own file, not the repository's
-  for (const candidate of [imp, imp.replace(/[.,;:!?)]+$/, '')]) {
+  for (const candidate of candidates(imp)) {
     const target = path.resolve(path.dirname(from), candidate);
     if (inside(root, target) && isFile(target)) return target;
   }
   return null;
 }
 
-/** Every rule file under .claude/rules, with its `paths:` globs (null: always loaded). */
-function ruleFiles(root) {
-  const dir = path.join(root, '.claude', 'rules');
+/** Where an import in the user's own memory points, anywhere: `~/` is the home folder. */
+function userImportTarget(home, from, imp) {
+  for (const candidate of candidates(imp)) {
+    const target = /^~[\\/]/.test(candidate) ? path.join(home, candidate.slice(2)) : path.resolve(path.dirname(from), candidate);
+    if (isFile(target)) return target;
+  }
+  return null;
+}
+
+/**
+ * The user's own memory, which every session in every repository loads and Slipway does not write:
+ * ~/.claude/CLAUDE.md with its imports, the rules under ~/.claude/rules without `paths:` with theirs, and the
+ * imports of those with `paths:`, which load at session start as a project rule's do.
+ */
+function userMemory(home) {
+  const files = [];
+  const seen = new Set();
+  const name = (abs) => (inside(home, abs) ? `~/${posix(path.relative(home, abs))}` : posix(abs));
+  const resolve = (from, imp) => userImportTarget(home, from, imp);
+  const opts = { files, seen, resolve, name };
+  const dir = path.join(home, '.claude');
+  withImports(home, path.join(dir, 'CLAUDE.md'), opts);
+  const rules = ruleFiles(path.join(dir, 'rules'));
+  for (const r of rules.filter((r) => r.paths === null)) withImports(home, r.abs, opts);
+  for (const r of rules.filter((r) => r.paths !== null)) {
+    for (const imp of imports(body(readFileSync(r.abs, 'utf8')))) {
+      const target = resolve(r.abs, imp);
+      if (target) withImports(home, target, opts);
+    }
+  }
+  return files;
+}
+
+/** Every rule file under a rules folder, with its `paths:` globs (null: always loaded). */
+function ruleFiles(dir) {
   const found = [];
   const walk = (d) => {
     if (!existsSync(d)) return;
@@ -136,10 +178,11 @@ function folders(globs) {
 /**
  * The fixed load of step `k` of a lane (§7): the always-on memory files and the rules they import, the
  * step-builder's body, what `slipway lane --step` prints, the rules of the areas its paths reach, and its
- * conventions skills. The records it names, the spec and the code are not fixed load. Returns
- * { k, title, parts: [{ name, files: [{ file, bytes }], bytes }], total, notCounted }.
+ * conventions skills. The records it names, the spec and the code are not fixed load; the user's own memory
+ * under `home` is shown beside the total, never in it. Returns { k, title, parts: [{ name, files: [{ file,
+ * bytes }], bytes }], total, warnings: [{ name, bytes, share }], missingSkills, notCounted, outside: [{ file, bytes }] }.
  */
-export function fixedLoad(root, config, lane, k, pluginRoot) {
+export function fixedLoad(root, config, lane, k, pluginRoot, home = homedir()) {
   const brief = stepBrief(config, lane, k);
   if (!brief) return null;
   const seen = new Set();
@@ -148,7 +191,7 @@ export function fixedLoad(root, config, lane, k, pluginRoot) {
   // Always on: the project's memory files at the worktree's root, and the rules without `paths:`.
   const always = [];
   for (const f of ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md']) withImports(root, path.join(root, f), { files: always, seen });
-  const rules = ruleFiles(root);
+  const rules = ruleFiles(path.join(root, '.claude', 'rules'));
   for (const r of rules.filter((r) => r.paths === null)) withImports(root, r.abs, { files: always, seen });
   // Claude Code reads a path-scoped rule's @ imports at session start too: only the rule's own text waits for a
   // matching file. An area digest imported that way is always on (an inline one, as `slipway digest` writes, is not).
@@ -172,10 +215,13 @@ export function fixedLoad(root, config, lane, k, pluginRoot) {
   for (const dir of folders(globs)) {
     for (const f of ['CLAUDE.md', 'CLAUDE.local.md']) withImports(root, path.join(root, dir, f), { files: area, seen });
   }
+  const areaRules = [];
   for (const r of rules.filter((r) => r.paths !== null && r.paths.some((a) => globs.some((g) => overlaps(a, g))))) {
     if (seen.has(r.abs)) continue;
     seen.add(r.abs);
-    area.push({ file: posix(path.relative(root, r.abs)), bytes: Buffer.byteLength(body(readFileSync(r.abs, 'utf8'))) });
+    const f = { file: posix(path.relative(root, r.abs)), bytes: Buffer.byteLength(body(readFileSync(r.abs, 'utf8'))) };
+    area.push(f);
+    areaRules.push(f);
   }
 
   const conventions = [];
@@ -188,13 +234,28 @@ export function fixedLoad(root, config, lane, k, pluginRoot) {
 
   const parts = [part('always on', always), part('procedure', procedure), part('the step', step), part('area rules', area), part('conventions', conventions)];
   const records = linkedRecords(brief.step.fields.Records);
+  // The process rules are the general digest, inside the always-on part. The area share is per area, so each
+  // path-scoped rule the step reaches is held to it alone; a folder's CLAUDE.md is no area's rules.
+  const general = posix(path.join(config.docs.digests, 'general.md'));
+  const sized = [
+    ...parts.filter((p) => p.name !== 'area rules'),
+    { name: 'process rules', bytes: always.find((f) => f.file === general)?.bytes ?? 0 },
+    ...areaRules.map((f) => ({ name: `area rules ${f.file}`, share: SHARES['area rules'], bytes: f.bytes })),
+  ];
+  const warnings = [];
+  for (const p of sized) {
+    const share = p.share ?? SHARES[p.name];
+    if (share !== undefined && p.bytes > share) warnings.push({ name: p.name, bytes: p.bytes, share });
+  }
   return {
     k,
     title: brief.step.title,
     parts,
     total: parts.reduce((s, p) => s + p.bytes, 0),
+    warnings,
     missingSkills: missing,
     notCounted: [records.length ? `the records it names (${records.join(', ')})` : null, 'the spec', 'the code'].filter(Boolean),
+    outside: userMemory(home),
   };
 }
 
@@ -213,7 +274,15 @@ export function formatReport(lane, load) {
   const tokens = Math.round(load.total / BYTES_PER_TOKEN);
   const verdict = load.total <= TARGET ? 'under' : 'OVER';
   lines.push(`total: ${n(load.total)} bytes (${kb(load.total)}, ≈ ${n(tokens)} tokens), ${verdict} the ${kb(TARGET)} target`);
+  for (const w of load.warnings) lines.push(`warning: ${w.name} ${n(w.bytes)} bytes (${kb(w.bytes)}), past its share of ${kb(w.share)} (§7)`);
   if (load.missingSkills.length) lines.push(`not found in .claude/skills, not counted: ${load.missingSkills.join(', ')}`);
   lines.push(`not fixed load: ${load.notCounted.join(', ')}`);
+  lines.push('');
+  if (load.outside.length) {
+    const sum = load.outside.reduce((s, f) => s + f.bytes, 0);
+    lines.push(`outside Slipway, not in the total: the user's own memory, ${n(sum)} bytes`);
+    for (const f of load.outside) lines.push(`${' '.repeat(width)}    ${n(f.bytes).padStart(7)}  ${f.file}`);
+  } else lines.push("outside Slipway, not in the total: no ~/.claude/CLAUDE.md, and no rule in ~/.claude/rules without paths:");
+  lines.push(`not measured: ${UNMEASURED}; /context all shows them`);
   return lines;
 }

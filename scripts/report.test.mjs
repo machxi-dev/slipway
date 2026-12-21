@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { body, imports, rulePaths } from './report.mjs';
 import { PLUGIN_ROOT, git, slipway, tempRepo } from './testing.mjs';
@@ -29,6 +30,19 @@ function lane(t) {
   return repo;
 }
 const CONSTRAINT = '- No ceiling rises in this lane.';
+
+/** An empty home folder, removed when the test ends, and the env that points `os.homedir()` at it. */
+function home(t) {
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'slipway-home-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { dir, env: { HOME: dir, USERPROFILE: dir } };
+}
+/** Lane D4 with step 2's brief padded past its 4 KB share by a long constraint. */
+function longStep(t, lines = 150) {
+  const repo = lane(t);
+  write(repo, 'docs/plan/D4.md', PLAN.replace('## Done when', `## Constraints\n\n${`${CONSTRAINT}\n`.repeat(lines)}\n## Done when`));
+  return repo;
+}
 
 test('the helpers read rule frontmatter, imports and bodies as Claude Code does', () => {
   assert.deepEqual(rulePaths('---\npaths:\n  - "src/**"\n  - \'lib/*.js\'\n---\n\nx'), ['src/**', 'lib/*.js']);
@@ -93,4 +107,91 @@ test('an @ import in a path-scoped rule counts as always on, a missing skill is 
   assert.equal(slipway(repo, ['report', 'D4.9']).code, 2);
   write(repo, 'docs/plan/D4.md', PLAN.replace('- [ ] Built', '- [x] Built'));
   assert.match(slipway(repo, ['report']).stderr, /every step of D4 is built; name one as D4\.<k>/);
+});
+
+const totalLine = (out) => /^total: .*$/m.exec(out)[0];
+
+test("report lists the user's CLAUDE.md and rules outside the total", (t) => {
+  const repo = lane(t);
+  const h = home(t);
+  const bare = slipway(repo, ['report', 'D4.2'], { env: h.env });
+  assert.equal(bare.code, 0, bare.stderr);
+  assert.match(bare.stdout, /^outside Slipway, not in the total: no ~\/\.claude\/CLAUDE\.md, and no rule in ~\/\.claude\/rules without paths:$/m);
+  // The user's memory: imports by `~/` and relative, a rule without paths:, and one with paths:, which waits.
+  write(h.dir, '.claude/CLAUDE.md', '---\nx: y\n---\n\nMine.\n@~/notes/me.md\nSee @extra.md.\n');
+  write(h.dir, 'notes/me.md', 'me\n');
+  write(h.dir, '.claude/extra.md', 'extra\n');
+  write(h.dir, '.claude/rules/style.md', 'Short lines.\n');
+  // A user rule with paths: waits for a matching file, but its @ imports load at session start.
+  write(h.dir, '.claude/rules/py.md', '---\npaths:\n  - "**/*.py"\n---\n\nPython.\n@~/notes/py.md\n');
+  write(h.dir, 'notes/py.md', 'py notes\n');
+  const r = slipway(repo, ['report', 'D4.2'], { env: h.env });
+  assert.equal(r.code, 0, r.stderr);
+  const claude = Buffer.byteLength('Mine.\n@~/notes/me.md\nSee @extra.md.\n');
+  const sum = claude + 3 + 6 + 13 + 9;
+  assert.match(r.stdout, new RegExp(`^outside Slipway, not in the total: the user's own memory, ${sum} bytes$`, 'm'));
+  assert.match(r.stdout, new RegExp(`^ +${claude}  ~/\\.claude/CLAUDE\\.md$`, 'm'));
+  assert.match(r.stdout, /^ +3  ~\/notes\/me\.md$/m);
+  assert.match(r.stdout, /^ +6  ~\/\.claude\/extra\.md$/m);
+  assert.match(r.stdout, /^ +13  ~\/\.claude\/rules\/style\.md$/m);
+  assert.match(r.stdout, /^ +9  ~\/notes\/py\.md$/m, 'its import is');
+  assert.doesNotMatch(r.stdout, /rules\/py\.md/, 'a user rule with paths: is not always on');
+  assert.equal(totalLine(r.stdout), totalLine(bare.stdout), 'the user’s memory is not in the total');
+  assert.ok(r.stdout.indexOf('outside Slipway') > r.stdout.indexOf('total:'), 'listed after the total');
+});
+
+test('report names what it cannot measure and points to /context all', (t) => {
+  const repo = lane(t);
+  const r = slipway(repo, ['report', 'D4.2'], { env: home(t).env });
+  assert.match(r.stdout, /^not measured: Claude Code's own system prompt and tools, MCP tools, other plugins' skills, auto memory; \/context all shows them$/m);
+  assert.match(r.stdout, /\n$/);
+  assert.ok(r.stdout.trimEnd().endsWith('/context all shows them'), 'the last line');
+});
+
+test("report warns when the step's text passes its share", (t) => {
+  const plain = slipway(lane(t), ['report', 'D4.2'], { env: home(t).env }).stdout;
+  assert.doesNotMatch(plain, /^warning:/m, 'a step within every share');
+  const repo = longStep(t);
+  const brief = Buffer.byteLength(slipway(repo, ['lane', '--step', '2']).stdout);
+  assert.ok(brief > 4096);
+  const out = slipway(repo, ['report', 'D4.2'], { env: home(t).env }).stdout;
+  const kb = `${(brief / 1024).toFixed(1)} KB`;
+  assert.match(out, new RegExp(`^warning: the step ${brief.toLocaleString('en-US')} bytes \\(${kb.replace('.', '\\.')}\\), past its share of 4\\.0 KB \\(§7\\)$`, 'm'));
+  assert.equal(out.match(/^warning:/gm).length, 1, 'only the part past its share');
+  // The process rules are the general digest, inside the always-on part; area rules are the part.
+  write(repo, 'docs/rules/general.md', `# Rules: general\n\n${'- **Big.** rule.\n'.repeat(600)}`);
+  write(repo, '.claude/rules/slipway-api.md', `---\npaths:\n  - "src/api/**"\n---\n\n${'- **Big.** rule.\n'.repeat(800)}`);
+  const more = slipway(repo, ['report', 'D4.2'], { env: home(t).env }).stdout;
+  assert.match(more, /^warning: process rules [\d,]+ bytes \([\d.]+ KB\), past its share of 8\.0 KB \(§7\)$/m);
+  assert.match(more, /^warning: area rules \.claude\/rules\/slipway-api\.md 13,600 bytes \(13\.3 KB\), past its share of 12\.0 KB \(§7\)$/m);
+  assert.doesNotMatch(more, /^warning: procedure/m);
+});
+
+test('the area share holds per area: each rule file alone, folder CLAUDE.md files aside', (t) => {
+  const repo = lane(t);
+  const env = home(t).env;
+  // Two areas of 7 KB each the step reaches (14 KB together) and a 3 KB src/CLAUDE.md: no warning.
+  const rules = (glob, count) => `---\npaths:\n  - "${glob}"\n---\n\n${'- **Rule.** text.\n'.repeat(count)}`;
+  write(repo, '.claude/rules/slipway-api.md', rules('src/api/**', 400));
+  write(repo, '.claude/rules/slipway-web.md', rules('web/refunds/**', 400));
+  write(repo, 'src/CLAUDE.md', 'x'.repeat(3000));
+  const both = slipway(repo, ['report', 'D4.2'], { env }).stdout;
+  assert.match(both, /^area rules +[\d,]+$/m);
+  assert.doesNotMatch(both, /^warning: area rules/m, 'each area is within its 12 KB');
+  // Each past 12 KB, and a 13 KB src/CLAUDE.md, which is no area's rules.
+  write(repo, '.claude/rules/slipway-api.md', rules('src/api/**', 700));
+  write(repo, '.claude/rules/slipway-web.md', rules('web/refunds/**', 700));
+  write(repo, 'src/CLAUDE.md', 'x'.repeat(13000));
+  const over = slipway(repo, ['report', 'D4.2'], { env }).stdout;
+  assert.match(over, /^warning: area rules \.claude\/rules\/slipway-api\.md 12,600 bytes \(12\.3 KB\), past its share of 12\.0 KB \(§7\)$/m);
+  assert.match(over, /^warning: area rules \.claude\/rules\/slipway-web\.md 12,600 bytes \(12\.3 KB\), past its share of 12\.0 KB \(§7\)$/m);
+  assert.equal(over.match(/^warning: area rules/gm).length, 2, 'one per rule file, and none for src/CLAUDE.md');
+});
+
+test('report --check passes a warned step under 40 KB', (t) => {
+  const repo = longStep(t);
+  const r = slipway(repo, ['report', 'D4.2', '--check'], { env: home(t).env });
+  assert.match(r.stdout, /^warning: the step /m);
+  assert.match(r.stdout, /under the 40\.0 KB target$/m);
+  assert.equal(r.code, 0, 'a share is a warning; only the 40 KB total fails --check');
 });

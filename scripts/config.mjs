@@ -226,6 +226,16 @@ export const releaseTitle = (config, version) =>
 /** The branch name for deliverable n. */
 export const laneBranch = (config, n) => config.lane.branch.replace('{n}', String(n));
 
+/** The path-scoped rule file that loads an area's rules (§5.2). */
+export const areaLoader = (area) => `.claude/rules/slipway-${area}.md`;
+
+/** Every file `slipway digest` writes, relative to the root: the general digest, each area's, each area's loader. */
+export const digestFiles = (config) => {
+  const digest = (name) => path.posix.join(config.docs.digests.replaceAll('\\', '/'), `${name}.md`);
+  const areas = Object.keys(config.areas);
+  return [digest('general'), ...areas.map(digest), ...areas.map(areaLoader)];
+};
+
 /** The absolute worktree path for deliverable n, relative to the repository root. */
 export const laneWorktree = (config, root, n) =>
   path.resolve(root, config.lane.worktree.replace('{n}', String(n)).replaceAll('{repo}', path.basename(root)));

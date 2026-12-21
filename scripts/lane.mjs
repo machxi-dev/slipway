@@ -6,7 +6,7 @@ import { changedFiles, currentBranch, listFiles, mainRoot, remoteBranches, showF
 import { matches } from './glob.mjs';
 import { format } from './digest.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, conflictsOutside, ledgerRows, readRows, renderLedger, roadmapEntries, rowLine, sameRows, setRow, shippedLine } from './ledger.mjs';
-import { decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
+import { branchOf, decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
 import { today } from './records.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
@@ -55,7 +55,7 @@ export function findLane(root, config, arg) {
   };
 }
 
-export const branchOf = (plan) => (plan.header.Branch ?? '').replace(/`/g, '').trim() || null;
+export { branchOf };
 
 const literalPrefix = (glob) => glob.replaceAll('\\', '/').split(/[*?[]/)[0];
 

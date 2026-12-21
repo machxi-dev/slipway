@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { areaLoader } from './config.mjs';
 import { quoteArg } from './run.mjs';
 import { findRecord, listRecords, supersededFiles, supersedingFiles } from './records.mjs';
 
@@ -114,8 +115,7 @@ export function renderDigests(root, config, template) {
   return { digests, problems };
 }
 
-/** The path-scoped rule file that loads an area's rules (§5.2). */
-export const areaLoader = (area) => `.claude/rules/slipway-${area}.md`;
+export { areaLoader };
 const loaderFrontmatter = (paths) => `---\npaths:\n${paths.map((p) => `  - ${JSON.stringify(p)}`).join('\n')}\n---\n\n`;
 
 /** Run the repository's formatter over files, when it names one (§3.3). */

@@ -26,6 +26,8 @@ This record restates the process with those three changes. The rest of 0001 stan
   - A planned or open row reaches the default branch with its lane's merge. So `plan` picks the next number, and the overlap warning finds open lanes, from the default branch and from the lane branches on the remote together.
 - **The process template.** `templates/process-record.md`, the record `/slipway:init` writes into a new repository, states the process as this record does. A repository already on the plugin takes this record by superseding its own process record at a lane boundary.
 
+**The rule lines and the guard.** Amended 2026-12-21 (D7.1). The Digests, Commits, Branch-first and Ship lines below no longer restate what the guard hook of [0003](0003-hooks-enforce-the-process-s-never-rules.md) enforces, a lane branch never force-pushed, no commit on the default branch, no digest edited by hand. Those three rules stand, stated in 0003's Guard line; the process template's text says them for a repository `init` sets up.
+
 **What stands as written in 0001**: the six commands; a lane as a branch, a worktree and a draft pull request; records, and where their rules live; plans; how a step is built and proved; one review per step, never by its builder; the narrative in commits and the state in the decisions file; whose a decision is; CI per lane; budgets. The rest of the ship stands too: one stop, merging the default branch in, one evidence comment, the merge commit, the tag, and removing the branch and worktree.
 
 ## Consequences
@@ -45,9 +47,9 @@ This record restates the process with those three changes. The rest of 0001 stan
 
 - **Commands.** Run the repository's commands as `slipway run <name>` with the names in `slipway.config.json`, never by their tool's own name; a cached result is a proof, and nothing bypasses the cache. (with: 0001)
 - **Records.** Amend a record in place only while a plan naming it in `- Records:` is `in progress`; otherwise supersede it, and carry the parent's surviving rule lines into the successor's `## Rules`. (with: 0001)
-- **Digests.** Never edit a digest by hand: change the record's `## Rules` and run `slipway digest`. (with: 0001)
+- **Digests.** A digest is generated: change the record's `## Rules` and run `slipway digest`. (with: 0001)
 - **Decisions.** A decision is the operator's when overturning it later would take a migration, a change a client already consumes, a weaker security behaviour or a new runtime dependency. Scope asks them in one batch; a step takes one the plan did not settle provisionally, writes its line in the decisions file, and goes on. (with: 0001)
 - **Review.** A step is reviewed once, in a fresh context, by a reviewer that did not build it; confirmed findings go back to the builder, and there is no second round. (with: 0001)
-- **Commits.** A step is one commit on the lane branch whose body has `Built:`, `Step check:`, `Review:`, `Flakes:` and `Time:`, plus at most one `fix(<scope>): D<n>.<k> review findings` commit for its review's confirmed findings; never force-push a lane branch, and never commit to the default branch from a step. (with: 0001)
-- **Branch-first.** Plan and scope commit on a lane branch, never on the default branch; only the ship's merge reaches it.
-- **Ship.** A lane closes with `/slipway:ship`, never with Claude Code's own `/ship`; nothing merges to the default branch before it. Its one proof is `slipway run gate` on the ship commit, with CI where the lane's `CI:` asks. (with: 0001)
+- **Commits.** A step is one commit on the lane branch whose body has `Built:`, `Step check:`, `Review:`, `Flakes:` and `Time:`, plus at most one `fix(<scope>): D<n>.<k> review findings` commit for its review's confirmed findings. (with: 0001)
+- **Branch-first.** Plan and scope commit on a lane branch; only the ship's merge reaches the default branch.
+- **Ship.** A lane closes with `/slipway:ship`, not with Claude Code's own `/ship`; nothing merges to the default branch before it. Its one proof is `slipway run gate` on the ship commit, with CI where the lane's `CI:` asks. (with: 0001)

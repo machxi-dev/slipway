@@ -2,6 +2,13 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
 
+## 0.5.0 — 2026-12-21
+
+### Added
+
+- A `PreToolUse` hook, the guard, that refuses in a Slipway repository a force-push of a lane branch, a `git commit` on the default branch, from the Bash or PowerShell tool, and an Edit or Write to a file `slipway digest` writes, with a reason naming the rule and the way that is allowed. It never asks, has no switch, and outside a Slipway repository or on an error of its own lets the call through. Record 0002's rule lines drop the clauses the guard now enforces (record 0003, §14).
+- `slipway report` warns, one line per part, when the step's text, the procedure or the process rules pass their share of the 40 KB target (4, 4 and 8 KB), and one line per path-scoped rule file past an area's 12 KB, naming the part or file, its bytes and its share; `--check` still fails only past 40 KB. After the total it lists the user's own `~/.claude/CLAUDE.md` with its imports, the `~/.claude/rules` without `paths:` with theirs and the imports of those with `paths:`, with their bytes and outside the total, and names what it cannot measure, Claude Code's own prompt and tools, MCP tools, other plugins' skills and auto memory, with `/context all` to see them (§7).
+
 ## 0.4.1 — 2026-12-07
 
 ### Fixed
