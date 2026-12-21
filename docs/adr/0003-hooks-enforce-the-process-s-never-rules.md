@@ -1,6 +1,6 @@
 # 0003. Hooks enforce the process's never rules
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-21
 - Supersedes: none
 

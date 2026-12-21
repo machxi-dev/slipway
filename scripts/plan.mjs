@@ -10,6 +10,9 @@ const HEADER = /^- ([A-Z][A-Za-z ]*):[ \t]*(.*)$/;
 const FIELD = /^- (Done when|Records|Paths|Parts):[ \t]*(.*)$/;
 
 export const planName = (n) => `D${n}.md`;
+
+/** The branch a plan's `- Branch:` line names, or null. */
+export const branchOf = (plan) => (plan.header.Branch ?? '').replace(/`/g, '').trim() || null;
 export const decisionsName = (n) => `D${n}.decisions.md`;
 
 /** A plan's status word: planned, in progress, shipped, or the line's text when it is none of those. */

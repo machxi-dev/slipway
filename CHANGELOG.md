@@ -2,6 +2,12 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
 
+## Unreleased
+
+### Added
+
+- A `PreToolUse` hook, the guard, that refuses in a Slipway repository a force-push of a lane branch, a `git commit` on the default branch, from the Bash or PowerShell tool, and an Edit or Write to a file `slipway digest` writes, with a reason naming the rule and the way that is allowed. It never asks, has no switch, and outside a Slipway repository or on an error of its own lets the call through. Record 0002's rule lines drop the clauses the guard now enforces (record 0003, §14).
+
 ## 0.4.1 — 2026-12-07
 
 ### Fixed

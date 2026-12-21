@@ -50,9 +50,9 @@ The process changes in one place, the plugin, and a repository takes a new versi
 
 - **Commands.** Run the repository's commands as `slipway run <name>` with the names in `slipway.config.json`, never by their tool's own name; a cached result is a proof, and nothing bypasses the cache.
 - **Records.** Amend a record in place only while a plan naming it in `- Records:` is `in progress`; otherwise supersede it, and carry the parent's surviving rule lines into the successor's `## Rules`.
-- **Digests.** Never edit a digest by hand: change the record's `## Rules` and run `slipway digest`.
+- **Digests.** A digest is generated: change the record's `## Rules` and run `slipway digest`.
 - **Decisions.** A decision is the operator's when overturning it later would take a migration, a change a client already consumes, a weaker security behaviour or a new runtime dependency. Scope asks them in one batch; a step takes one the plan did not settle provisionally, writes its line in the decisions file, and goes on.
 - **Review.** A step is reviewed once, in a fresh context, by a reviewer that did not build it; confirmed findings go back to the builder, and there is no second round.
-- **Commits.** A step is one commit on the lane branch whose body has `Built:`, `Step check:`, `Review:`, `Flakes:` and `Time:`, plus at most one `fix(<scope>): D<n>.<k> review findings` commit for its review's confirmed findings; never force-push a lane branch, and never commit to the default branch from a step.
-- **Branch-first.** Plan and scope commit on a lane branch, never on the default branch; only the ship's merge reaches it.
-- **Ship.** A lane closes with `/slipway:ship`, never with Claude Code's own `/ship`; nothing merges to the default branch before it. Its one proof is `slipway run gate` on the ship commit, with CI where the lane's `CI:` asks.
+- **Commits.** A step is one commit on the lane branch whose body has `Built:`, `Step check:`, `Review:`, `Flakes:` and `Time:`, plus at most one `fix(<scope>): D<n>.<k> review findings` commit for its review's confirmed findings.
+- **Branch-first.** Plan and scope commit on a lane branch; only the ship's merge reaches the default branch.
+- **Ship.** A lane closes with `/slipway:ship`, not with Claude Code's own `/ship`; nothing merges to the default branch before it. Its one proof is `slipway run gate` on the ship commit, with CI where the lane's `CI:` asks.
