@@ -7,7 +7,10 @@ import { linkedRecords } from './plan.mjs';
 
 /** v0.2's done-when (§9): a step's fixed load under 40 KB. */
 export const TARGET = 40 * 1024;
-/** Each part's share of the target in design §7; past one, the report warns, and the total still decides. */
+/**
+ * Each part's share of the target in design §7; past one, the report warns, and the total still decides. The
+ * area share holds per area: each path-scoped rule the step reaches, one warning each.
+ */
 export const SHARES = { 'the step': 4096, procedure: 4096, 'process rules': 8192, 'area rules': 12288 };
 /** What loads in the builder's context that the report cannot see from the repository. */
 export const UNMEASURED = "Claude Code's own system prompt and tools, MCP tools, other plugins' skills, auto memory";
@@ -121,16 +124,25 @@ function userImportTarget(home, from, imp) {
 
 /**
  * The user's own memory, which every session in every repository loads and Slipway does not write:
- * ~/.claude/CLAUDE.md with its imports, and the rules under ~/.claude/rules without `paths:` with theirs.
+ * ~/.claude/CLAUDE.md with its imports, the rules under ~/.claude/rules without `paths:` with theirs, and the
+ * imports of those with `paths:`, which load at session start as a project rule's do.
  */
 function userMemory(home) {
   const files = [];
   const seen = new Set();
   const name = (abs) => (inside(home, abs) ? `~/${posix(path.relative(home, abs))}` : posix(abs));
-  const opts = { files, seen, resolve: (from, imp) => userImportTarget(home, from, imp), name };
+  const resolve = (from, imp) => userImportTarget(home, from, imp);
+  const opts = { files, seen, resolve, name };
   const dir = path.join(home, '.claude');
   withImports(home, path.join(dir, 'CLAUDE.md'), opts);
-  for (const r of ruleFiles(path.join(dir, 'rules')).filter((r) => r.paths === null)) withImports(home, r.abs, opts);
+  const rules = ruleFiles(path.join(dir, 'rules'));
+  for (const r of rules.filter((r) => r.paths === null)) withImports(home, r.abs, opts);
+  for (const r of rules.filter((r) => r.paths !== null)) {
+    for (const imp of imports(body(readFileSync(r.abs, 'utf8')))) {
+      const target = resolve(r.abs, imp);
+      if (target) withImports(home, target, opts);
+    }
+  }
   return files;
 }
 
@@ -203,10 +215,13 @@ export function fixedLoad(root, config, lane, k, pluginRoot, home = homedir()) {
   for (const dir of folders(globs)) {
     for (const f of ['CLAUDE.md', 'CLAUDE.local.md']) withImports(root, path.join(root, dir, f), { files: area, seen });
   }
+  const areaRules = [];
   for (const r of rules.filter((r) => r.paths !== null && r.paths.some((a) => globs.some((g) => overlaps(a, g))))) {
     if (seen.has(r.abs)) continue;
     seen.add(r.abs);
-    area.push({ file: posix(path.relative(root, r.abs)), bytes: Buffer.byteLength(body(readFileSync(r.abs, 'utf8'))) });
+    const f = { file: posix(path.relative(root, r.abs)), bytes: Buffer.byteLength(body(readFileSync(r.abs, 'utf8'))) };
+    area.push(f);
+    areaRules.push(f);
   }
 
   const conventions = [];
@@ -219,18 +234,25 @@ export function fixedLoad(root, config, lane, k, pluginRoot, home = homedir()) {
 
   const parts = [part('always on', always), part('procedure', procedure), part('the step', step), part('area rules', area), part('conventions', conventions)];
   const records = linkedRecords(brief.step.fields.Records);
-  // The process rules are the general digest, inside the always-on part.
+  // The process rules are the general digest, inside the always-on part. The area share is per area, so each
+  // path-scoped rule the step reaches is held to it alone; a folder's CLAUDE.md is no area's rules.
   const general = posix(path.join(config.docs.digests, 'general.md'));
-  const sized = [...parts, { name: 'process rules', bytes: always.find((f) => f.file === general)?.bytes ?? 0 }];
+  const sized = [
+    ...parts.filter((p) => p.name !== 'area rules'),
+    { name: 'process rules', bytes: always.find((f) => f.file === general)?.bytes ?? 0 },
+    ...areaRules.map((f) => ({ name: `area rules ${f.file}`, share: SHARES['area rules'], bytes: f.bytes })),
+  ];
+  const warnings = [];
+  for (const p of sized) {
+    const share = p.share ?? SHARES[p.name];
+    if (share !== undefined && p.bytes > share) warnings.push({ name: p.name, bytes: p.bytes, share });
+  }
   return {
     k,
     title: brief.step.title,
     parts,
     total: parts.reduce((s, p) => s + p.bytes, 0),
-    warnings: Object.entries(SHARES).flatMap(([name, share]) => {
-      const bytes = sized.find((p) => p.name === name)?.bytes ?? 0;
-      return bytes > share ? [{ name, bytes, share }] : [];
-    }),
+    warnings,
     missingSkills: missing,
     notCounted: [records.length ? `the records it names (${records.join(', ')})` : null, 'the spec', 'the code'].filter(Boolean),
     outside: userMemory(home),
