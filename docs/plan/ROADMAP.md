@@ -12,13 +12,6 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D7 — A hook that enforces the never rules, and a context report that names what it leaves out
-
-A PreToolUse hook in the plugin refuses a force-push of a lane branch, a commit on the default branch and a hand edit of a digest; the process record's rule lines lose wording the hook now makes redundant; slipway report names the memory files outside Slipway and flags a step whose text passes its share, as D6.1's did.
-
-- Needs: nothing first; the findings of the context review of 2026-12-21 (Claude Code's memory, hooks and best-practice docs).
-- Records: a new record for the hook; 0002 (The process), whose `## Rules` lines it trims, amended in place while D7 is in progress.
-
 ## Candidates
 
 - PowerShell tool allow rules let `a; b` chains through, so the one-command rule is unenforced there; the pwsh parser once timed out on a plain `npm ci`.

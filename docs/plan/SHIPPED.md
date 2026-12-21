@@ -10,3 +10,4 @@ Rows move here from the ledger when `/slipway:ship` closes their lane.
 | [D4](D4.md) | The lane worktree's folder removed after the ship on Windows | 2026-11-29 | https://github.com/machxi-dev/slipway/pull/26 |
 | [D5](D5.md) | slipway worktree clean for shipped lanes' folders | 2026-12-01 | https://github.com/machxi-dev/slipway/pull/27 |
 | [D6](D6.md) | slipway worktree D<n> on the plan's branch from the default branch, and worktree clean run from a held folder | 2026-12-07 | https://github.com/machxi-dev/slipway/pull/28 |
+| [D7](D7.md) | A hook that enforces the never rules, and a context report that names what it leaves out | 2026-12-21 | https://github.com/machxi-dev/slipway/pull/29 |
