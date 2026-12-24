@@ -39,160 +39,352 @@ function nativePath(p, platform = process.platform) {
   return out;
 }
 
-/** Where a heredoc's body, starting at `from`, ends: past its closing line, or `from` when nothing closes it. */
-function skipHeredoc(s, from, { delimiter, tabs }) {
+/**
+ * Where reading goes on after a heredoc's body that starts at `from`: past its closing line, or -1 when nothing closes
+ * it. Inside `$( … )`, Bash also ends it at its closing word with the `)` right after.
+ */
+function skipHeredoc(s, from, { delimiter, tabs }, nested) {
   for (let at = from; at < s.length; ) {
     const nl = s.indexOf('\n', at);
     const stop = nl < 0 ? s.length : nl;
-    const line = s.slice(at, stop).replace(/\r$/, '');
-    if ((tabs ? line.replace(/^\t+/, '') : line) === delimiter) return stop;
+    let line = s.slice(at, stop).replace(/\r$/, '');
+    if (tabs) line = line.replace(/^\t+/, '');
+    if (line === delimiter) return stop + 1;
+    if (nested && line.startsWith(`${delimiter})`)) return s.indexOf(delimiter, at) + delimiter.length;
     at = stop + 1;
   }
-  return from;
+  return -1;
+}
+
+/** Where `(( … ))`, whose first bracket is at `i`, ends, or -1 when it is not arithmetic but a subshell in a subshell. */
+function skipArithmetic(s, i) {
+  if (s[i] !== '(' || s[i + 1] !== '(') return -1;
+  let depth = 1;
+  for (let j = i + 2; j < s.length; j++) {
+    if (s[j] === '(') depth++;
+    else if (s[j] === ')' && --depth === 0) return s[j + 1] === ')' ? j + 1 : -1;
+  }
+  return -1;
+}
+
+/** A sticky pattern's match at `i`, or null. */
+const matchAt = (re, s, i) => {
+  re.lastIndex = i;
+  return re.exec(s);
+};
+const HERE_STRING = /@(['"])[ \t]*\r?\n/y;
+const NULL_TARGET = /\$null(?=[\s;|&)}]|$)/iy;
+// PowerShell's `--%`: the rest of the line, up to a pipe or `&&` outside double quotes, is arguments as they stand.
+const VERBATIM = /--%(?=\s|$)((?:"[^"\n]*"?|&(?!&)|[^"\n|&])*)/y;
+const HEREDOC = /<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'"\\<>|&;()])+)/y;
+/** What `>&` copies or closes, the whole word: `>&1name` is a file named `1name`. */
+const DESCRIPTOR = /&(?:\d+-?|-)(?=[\s;|&<>()]|$)/y;
+
+/** Around the commands of a subshell or a substitution, whose `cd` ends with it. */
+const OPEN = Symbol('(');
+const CLOSE = Symbol(')');
+
+/**
+ * A shell command as { items, writes, expands }: `items` is its simple commands, each a list of words, in the order
+ * they run, with OPEN and CLOSE around those of a Bash subshell or substitution; the rest is as readCommand says.
+ */
+function parse(command, shell) {
+  const ps = shell === 'PowerShell';
+  const esc = ps ? '`' : '\\';
+  // PowerShell takes typographic quotes as quotes and a lone CR as a line break. Every place stays where it was, so
+  // a word's text is taken from the command itself.
+  const s = ps ? command.replace(/\r(?!\n)/g, '\n').replace(/[\u2018-\u201b]/g, "'").replace(/[\u201c-\u201e]/g, '"') : command;
+  const items = [];
+  const writes = [];
+  let expands = false;
+  let heredocs = [];
+  let bare = ''; // the command's unquoted text, `_` for what is quoted
+  const mark = (m) => {
+    if (!ps) items.push(m);
+  };
+
+  /** Read `$( … )`, its `$` at `i`; returns where its `)` is. */
+  const substitution = (i) => {
+    const stop = ps ? -1 : skipArithmetic(s, i + 1);
+    if (stop >= 0) return stop;
+    const held = heredocs;
+    heredocs = [];
+    mark(OPEN);
+    const at = read(i + 2, true);
+    mark(CLOSE);
+    heredocs = [...held, ...heredocs];
+    return at;
+  };
+
+  /** Read Bash's backtick substitution that starts at `i`; returns where its closing backtick is, or -1 without one. In double quotes `\"` is a quote inside it. */
+  const backticks = (i, escaped = /\\([`\\$])/g) => {
+    let stop = i + 1;
+    while (stop < s.length && s[stop] !== '`') stop += s[stop] === '\\' ? 2 : 1;
+    if (stop >= s.length) return -1;
+    const inner = parse(s.slice(i + 1, stop).replace(escaped, '$1'), shell);
+    items.push(OPEN, ...inner.items, CLOSE);
+    writes.push(...inner.writes);
+    return stop;
+  };
+
+  /** Read the double-quoted string that starts at `i`, as { text, stop }: the place of its closing quote. */
+  const quoted = (i) => {
+    let text = '';
+    let j = i + 1;
+    for (; j < s.length && s[j] !== '"'; j++) {
+      if (s[j] === '$' || s[j] === '`') expands = true;
+      // Bash escapes only these inside double quotes, so `"C:\Users"` keeps its backslash.
+      if (s[j] === esc && j + 1 < s.length && (ps || '$`"\\\n'.includes(s[j + 1]))) {
+        j++;
+        if (s[j] === '$' || s[j] === '`') expands = true;
+        if (ps || s[j] !== '\n') text += command[j];
+        continue;
+      }
+      const stop = s[j] === '$' && s[j + 1] === '(' ? substitution(j) : !ps && s[j] === '`' ? backticks(j, /\\([`\\$"])/g) : -1;
+      if (stop >= 0) j = stop;
+      text += stop >= 0 ? '$()' : command[j];
+    }
+    return { text, stop: j };
+  };
+
+  /** Read commands from `from`: to the end, or, `nested`, to the `)` that closes them; returns that place. */
+  const read = (from, nested) => {
+    let words = [];
+    let word = null;
+    let redirect = null; // the operator whose target the next word is
+    let cases = 0; // the open `case`s, whose patterns end in a `)` that closes nothing
+    const add = (text, isQuoted = false) => {
+      word = (word ?? '') + text;
+      bare += isQuoted ? '_' : text;
+    };
+    const end = () => {
+      if (word !== null) {
+        if (redirect === null) {
+          if (word === 'case' && words.every((w) => KEYWORDS.has(w))) cases++;
+          else if (word === 'esac' && !words.length && cases) cases--;
+          words.push(word);
+        } else if (redirect.includes('>') && word !== '/dev/null') writes.push(word);
+        redirect = null;
+      }
+      word = null;
+      bare += ' ';
+    };
+    const next = () => {
+      end();
+      redirect = null;
+      if (words.length) items.push(words);
+      words = [];
+    };
+    for (let i = from; i < s.length; i++) {
+      const c = s[i];
+      if (c === esc) {
+        if (ps || s[i + 1] === '$' || s[i + 1] === '`') expands = true;
+        if (i + 1 < s.length) {
+          i++;
+          // An escaped line break continues the line; in Bash that is a LF alone.
+          if (ps && s[i] === '\r' && s[i + 1] === '\n') i++;
+          else if (s[i] !== '\n') add(command[i], true);
+          continue;
+        }
+      }
+      if (!ps && c === '`') {
+        expands = true;
+        const stop = backticks(i);
+        add(stop < 0 ? c : '$()');
+        if (stop >= 0) i = stop;
+        continue;
+      }
+      if (c === '$') {
+        if (ps && redirect !== null && word === null && matchAt(NULL_TARGET, s, i)) {
+          redirect = null;
+          i += '$null'.length - 1;
+          continue;
+        }
+        expands = true;
+        if (s[i + 1] === '(') {
+          i = substitution(i);
+          add('$()');
+          continue;
+        }
+        if (!ps && s[i + 1] === "'") {
+          // `$'…'`, where a backslash escapes, a quote included.
+          let j = i + 2;
+          let text = '';
+          for (; j < s.length && s[j] !== "'"; j++) {
+            if (s[j] === '\\' && j + 1 < s.length) j++;
+            text += s[j];
+          }
+          add(text, true);
+          i = j;
+          continue;
+        }
+        // `$"…"` is a double-quoted string.
+        if (!ps && s[i + 1] === '"') continue;
+      }
+      // PowerShell's here-string, `@'` to `'@` on lines of their own, and its block comment.
+      const here = ps && word === null && c === '@' ? matchAt(HERE_STRING, s, i) : null;
+      const close = here ? s.indexOf(`\n${here[1]}@`, i + here[0].length - 1) : -1;
+      if (close >= 0) {
+        const text = command.slice(i + here[0].length, close);
+        if (here[1] === '"' && /[$`]/.test(text)) expands = true;
+        add(text, true);
+        i = close + 2;
+        continue;
+      }
+      if (ps && c === '<' && s[i + 1] === '#') {
+        const stop = s.indexOf('#>', i + 2);
+        i = stop < 0 ? s.length : stop + 1;
+        continue;
+      }
+      const verbatim = ps && word === null && c === '-' ? matchAt(VERBATIM, s, i) : null;
+      if (verbatim) {
+        expands = true;
+        end();
+        for (const w of verbatim[1].match(/(?:"[^"]*"?|[^\s"])+/g) ?? []) words.push(w.replaceAll('"', ''));
+        i += verbatim[0].length - 1;
+        continue;
+      }
+      if (c === "'") {
+        const shut = s.indexOf("'", i + 1);
+        const stop = shut < 0 ? s.length : shut;
+        add(command.slice(i + 1, stop), true);
+        i = stop;
+        continue;
+      }
+      if (c === '"') {
+        const { text, stop } = quoted(i);
+        add(text, true);
+        i = stop;
+        continue;
+      }
+      // A CR is part of a word in Bash, but before a LF; PowerShell takes every kind of space as one.
+      if (c === ' ' || c === '\t' || (c === '\r' && s[i + 1] === '\n') || (ps && c !== '\n' && /[\s\u0085]/.test(c))) {
+        end();
+        continue;
+      }
+      if (c === '#' && word === null) {
+        while (i + 1 < s.length && s[i + 1] !== '\n') i++;
+        continue;
+      }
+      if (c === '(') {
+        next();
+        const stop = ps ? -1 : skipArithmetic(s, i);
+        if (stop < 0) {
+          mark(OPEN);
+          i = read(i + 1, true);
+          mark(CLOSE);
+        } else i = stop;
+        continue;
+      }
+      if (c === ')') {
+        next();
+        if (nested && !cases) return i;
+        continue;
+      }
+      if (c === '\n' || c === ';' || c === '|' || c === '&' || ((c === '{' || c === '}') && word === null)) {
+        next();
+        bare += c;
+        if (c === '\n') {
+          for (const h of heredocs) {
+            const stop = skipHeredoc(s, i + 1, h, nested);
+            if (stop >= 0) i = stop - 1;
+          }
+          heredocs = [];
+        }
+        continue;
+      }
+      if (c === '>' || c === '<') {
+        // `2>`, `*>`: the stream's number is part of the operator.
+        if (word !== null && /^[0-9*]$/.test(word)) word = null;
+        else end();
+        const heredoc = ps || c === '>' ? null : matchAt(HEREDOC, s, i);
+        if (heredoc) {
+          expands = true;
+          heredocs.push({ delimiter: heredoc[2].replace(/['"\\]/g, ''), tabs: heredoc[1] === '-' });
+          i += heredoc[0].length - 1;
+          continue;
+        }
+        let op = c;
+        while (s[i + 1] === '>' || s[i + 1] === '<') op += s[++i];
+        const copy = matchAt(DESCRIPTOR, s, i + 1);
+        if (copy) i += copy[0].length;
+        else {
+          // `>&file` sends both streams to a file, and `>|file` writes over one.
+          if (op === '>' && (s[i + 1] === '&' || s[i + 1] === '|')) i++;
+          redirect = op;
+        }
+        continue;
+      }
+      add(c);
+    }
+    next();
+    return s.length;
+  };
+  read(0, false);
+  // Bash builds words from braces; `HEAD@{1}` and `HEAD^{tree}` are one word each.
+  if (/[{}]/.test(bare.replace(/[@^]\{[^\s{},]*\}/g, (m) => (m.includes('..') ? m : '')))) expands = true;
+  return { items, writes, expands };
 }
 
 /**
- * A shell command as { commands, writes, expands }. `commands` is its simple commands, each a list of words, in order.
+ * A shell command as { commands, writes, expands }. `commands` is its simple commands, each a list of words, those of
+ * a substitution before the command it stands in.
  * Quotes and escapes are read as the shell reads them (a backslash in Bash, a backtick in PowerShell); `;`, `|`, `&`,
  * `&&`, `||`, a line break and brackets separate commands; a redirection and its target, a comment and a heredoc's body
- * are left out. `writes` is the targets of its redirections to a file, `2>&1` and the null device not among them;
- * `expands` is true when it holds text the shell runs or fills in that is not read here: a command substitution or a
- * heredoc.
+ * are left out, and a substitution stands in its word as `$()`. `writes` is the targets of its redirections to a file,
+ * `2>&1` and the null device not among them; `expands` is true when it holds text the shell fills in or reads in a way
+ * of its own: a `$` or a backtick outside single quotes, braces but in `HEAD@{1}` and `HEAD^{tree}`, a heredoc, `--%`.
  */
 export function readCommand(command, shell = 'Bash') {
-  const ps = shell === 'PowerShell';
-  const esc = ps ? '`' : '\\';
-  const commands = [[]];
-  const writes = [];
-  let expands = false;
-  let word = null;
-  let redirect = null; // the operator whose target the next word is
-  let heredocs = [];
-  const end = () => {
-    if (word !== null) {
-      if (redirect === null) commands.at(-1).push(word);
-      else if (redirect.includes('>') && word !== '/dev/null' && !(ps && word.toLowerCase() === '$null')) writes.push(word);
-      redirect = null;
-    }
-    word = null;
-  };
-  const next = () => {
-    end();
-    redirect = null;
-    if (commands.at(-1).length) commands.push([]);
-  };
-  const s = command;
-  const substitutes = (i) => (s[i] === '$' && (s[i + 1] === '(' || /^\$\{[\s|]/.test(s.slice(i, i + 3)))) || (!ps && s[i] === '`');
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === esc && i + 1 < s.length) {
-      i++;
-      // An escaped line break continues the line.
-      if (s[i] === '\r' && s[i + 1] === '\n') i++;
-      else if (s[i] !== '\n') word = (word ?? '') + s[i];
-      continue;
-    }
-    if (substitutes(i)) expands = true;
-    if (!ps && c === '$' && s[i + 1] === "'") {
-      // `$'…'`, where a backslash escapes, a quote included.
-      let j = i + 2;
-      let text = '';
-      for (; j < s.length && s[j] !== "'"; j++) {
-        if (s[j] === '\\' && j + 1 < s.length) j++;
-        text += s[j];
-      }
-      word = (word ?? '') + text;
-      i = j;
-      continue;
-    }
-    // PowerShell's here-string, `@'` to `'@` on lines of their own, and its block comment.
-    const here = ps && word === null && c === '@' ? /^@(['"])[ \t]*\r?\n/.exec(s.slice(i)) : null;
-    const close = here ? s.indexOf(`\n${here[1]}@`, i + here[0].length - 1) : -1;
-    if (close >= 0) {
-      word = s.slice(i + here[0].length, close);
-      if (here[1] === '"' && word.includes('$(')) expands = true;
-      i = close + 2;
-      continue;
-    }
-    if (ps && c === '<' && s[i + 1] === '#') {
-      const stop = s.indexOf('#>', i + 2);
-      i = stop < 0 ? s.length : stop + 1;
-      continue;
-    }
-    if (c === "'") {
-      const close = s.indexOf("'", i + 1);
-      const stop = close < 0 ? s.length : close;
-      word = (word ?? '') + s.slice(i + 1, stop);
-      i = stop;
-      continue;
-    }
-    if (c === '"') {
-      let text = '';
-      let j = i + 1;
-      for (; j < s.length && s[j] !== '"'; j++) {
-        // Bash escapes only these inside double quotes, so `"C:\Users"` keeps its backslash.
-        if (s[j] === esc && j + 1 < s.length && (ps || '$`"\\\n'.includes(s[j + 1]))) j++;
-        else if (substitutes(j)) expands = true;
-        text += s[j];
-      }
-      word = (word ?? '') + text;
-      i = j;
-      continue;
-    }
-    if (c === ' ' || c === '\t' || c === '\r') {
-      end();
-      continue;
-    }
-    if (c === '#' && word === null) {
-      while (i + 1 < s.length && s[i + 1] !== '\n') i++;
-      continue;
-    }
-    if (c === '\n' || c === ';' || c === '|' || c === '&' || c === '(' || c === ')' || ((c === '{' || c === '}') && word === null)) {
-      next();
-      if (c === '\n') {
-        for (const h of heredocs) {
-          const stop = skipHeredoc(s, i + 1, h);
-          if (stop > i + 1) i = stop;
-        }
-        heredocs = [];
-      }
-      continue;
-    }
-    if (c === '>' || c === '<') {
-      // `2>`, `*>`: the stream's number is part of the operator.
-      if (word !== null && /^[0-9*]$/.test(word)) word = null;
-      else end();
-      const heredoc = ps || c === '>' ? null : /^<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\[^\n]|[^\s'"\\<>|&;()])+)/.exec(s.slice(i));
-      if (heredoc) {
-        expands = true;
-        heredocs.push({ delimiter: heredoc[2].replace(/['"\\]/g, ''), tabs: heredoc[1] === '-' });
-        i += heredoc[0].length - 1;
-        continue;
-      }
-      let op = c;
-      while (s[i + 1] === '>' || s[i + 1] === '<') op += s[++i];
-      if (s[i + 1] === '&' && /[0-9-]/.test(s[i + 2] ?? '')) {
-        i++;
-        while (/[0-9-]/.test(s[i + 1] ?? '')) i++;
-      } else {
-        // `>&file` sends both streams to a file, and `>|file` writes over one.
-        if (op === '>' && (s[i + 1] === '&' || s[i + 1] === '|')) i++;
-        redirect = op;
-      }
-      continue;
-    }
-    word = (word ?? '') + c;
-  }
-  next();
-  return { commands: commands.filter((w) => w.length), writes, expands };
+  const { items, writes, expands } = parse(command, shell);
+  return { commands: items.filter(Array.isArray), writes, expands };
 }
 
 /** A shell command's simple commands alone, as readCommand reads them. */
 export const splitCommand = (command, shell) => readCommand(command, shell).commands;
 
-// What may stand before a command's own name: another command that runs it, or a shell's keyword.
-const SKIP = new Set(['command', 'exec', 'env', 'time', 'nohup', 'sudo', 'timeout', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!']);
-const CD = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
+/** A long option's whole name: git takes one shortened to any start that no other name shares. */
+function longName(arg, names) {
+  const name = arg.replace(/=.*$/s, '');
+  const hits = names.filter((n) => n.startsWith(name));
+  return hits.length === 1 && !names.includes(name) ? hits[0] : name;
+}
+
+// What may stand before a command's own name: a shell's keyword, or another command that runs it, with the options of
+// its own that take a value, which may be the next word.
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!']);
+const WRAPPERS = {
+  command: {},
+  nohup: {},
+  exec: { a: '--argv0' },
+  time: { f: '--format', o: '--output' },
+  timeout: { k: '--kill-after', s: '--signal' },
+  env: { a: '--argv0', C: '--chdir', S: '--split-string', u: '--unset' },
+  sudo: {
+    C: '--close-from', D: '--chdir', g: '--group', h: '--host', p: '--prompt', R: '--chroot',
+    r: '--role', T: '--command-timeout', t: '--type', U: '--other-user', u: '--user',
+  },
+};
+
+/** A wrapper's option as { name, value, next }: `value` null for one that takes none, `next` when it is the next word. */
+function wrapperOption(valued, word, following) {
+  let name;
+  let value = null;
+  if (word.startsWith('--')) {
+    name = longName(word, Object.values(valued));
+    if (word.includes('=')) value = word.slice(word.indexOf('=') + 1);
+  } else {
+    const at = [...word].findIndex((letter, i) => i > 0 && Object.hasOwn(valued, letter));
+    name = at < 0 ? null : valued[word[at]];
+    if (at > 0 && at + 1 < word.length) value = word.slice(at + 1);
+  }
+  if (value !== null || !Object.values(valued).includes(name)) return { name, value, next: false };
+  return { name, value: following ?? null, next: true };
+}
+
+const CD = new Set(['cd', 'chdir', 'set-location', 'sl']);
+const PUSHD = new Set(['pushd', 'push-location']);
+const POPD = new Set(['popd', 'pop-location']);
 const isGit = (w) => /^git(\.exe)?$/i.test(path.basename(w.replaceAll('\\', '/')));
 
 /** The checkout a `--git-dir` stands for: the folder that holds a `.git`, or a linked worktree's own. */
@@ -202,43 +394,73 @@ function checkoutOf(gitDir) {
   return existsSync(link) ? path.dirname(path.resolve(gitDir, readFileSync(link, 'utf8').trim())) : null;
 }
 
-/** The git calls in a command, as { dir, sub, args }, each with the folder it runs in (a `cd` before it, `-C`, `--git-dir`). */
+/**
+ * The git calls in a command, as { dir, sub, args }, each with the folder it runs in: a `cd`, `pushd` or `popd` before
+ * it, one inside `( … )` ending there, `-C` and `--git-dir`.
+ */
 export function gitCalls(command, shell, cwd) {
   const calls = [];
-  let dir = cwd;
-  for (const words of splitCommand(command, shell)) {
+  const outer = [];
+  let at = { dir: cwd, last: cwd, stack: [] };
+  const go = (dir, stack = at.stack) => {
+    at = { dir, last: at.dir, stack };
+  };
+  for (const words of parse(command, shell).items) {
+    if (words === OPEN) outer.push(at);
+    else if (words === CLOSE) at = outer.pop();
+    if (!Array.isArray(words)) continue;
     let i = 0;
+    let dir = at.dir;
     let gitDir = null;
     for (let wrapped = null; i < words.length; i++) {
       const w = words[i];
       const assigned = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(w);
       if (assigned) gitDir = assigned[1] === 'GIT_DIR' ? assigned[2] : gitDir;
-      else if (SKIP.has(w)) wrapped = w;
-      // The wrapper's own options, and timeout's duration.
-      else if (!(wrapped && w.startsWith('-')) && !(wrapped === 'timeout' && /^[\d.]+[smhd]?$/.test(w))) break;
+      else if (KEYWORDS.has(w) || Object.hasOwn(WRAPPERS, w)) wrapped = w;
+      else if (wrapped && w.startsWith('-')) {
+        const { name, value, next } = wrapperOption(WRAPPERS[wrapped] ?? {}, w, words[i + 1]);
+        if (name === '--chdir' && value !== null) dir = path.resolve(dir, nativePath(value));
+        if (next) i++;
+      } else if (!(wrapped === 'timeout' && /^[\d.]+[smhd]?$/.test(w))) break;
     }
     const name = (words[i] ?? '').toLowerCase();
+    const to = words.slice(i + 1).find((w) => w === '-' || !w.startsWith('-'));
     if (CD.has(name)) {
-      const to = words.slice(i + 1).find((w) => !w.startsWith('-'));
-      if (to !== undefined) dir = path.resolve(dir, nativePath(to));
+      if (to !== undefined) go(to === '-' ? at.last : path.resolve(at.dir, nativePath(to)));
+      continue;
+    }
+    if (PUSHD.has(name)) {
+      if (to !== undefined) go(path.resolve(at.dir, nativePath(to)), [...at.stack, at.dir]);
+      // With no folder, Bash swaps the top two; PowerShell remembers this one and stays.
+      else if (shell === 'PowerShell') at = { ...at, stack: [...at.stack, at.dir] };
+      else if (at.stack.length) go(at.stack.at(-1), [...at.stack.slice(0, -1), at.dir]);
+      continue;
+    }
+    if (POPD.has(name)) {
+      if (at.stack.length) go(at.stack.at(-1), at.stack.slice(0, -1));
       continue;
     }
     if (!isGit(words[i] ?? '')) continue;
-    let at = dir;
     let j = i + 1;
     for (; j < words.length && words[j].startsWith('-'); j++) {
       const w = words[j];
-      if (w === '-C') at = path.resolve(at, nativePath(words[++j] ?? '.'));
+      if (w === '-C') dir = path.resolve(dir, nativePath(words[++j] ?? '.'));
       else if (w === '--git-dir') gitDir = words[++j] ?? null;
       else if (w.startsWith('--git-dir=')) gitDir = w.slice('--git-dir='.length);
       else if (['-c', '--work-tree', '--namespace', '--config-env'].includes(w)) j++;
     }
-    if (gitDir) at = checkoutOf(path.resolve(at, nativePath(gitDir))) ?? at;
-    if (j < words.length) calls.push({ dir: at, sub: words[j], args: words.slice(j + 1) });
+    if (gitDir) dir = checkoutOf(path.resolve(dir, nativePath(gitDir))) ?? dir;
+    if (j < words.length) calls.push({ dir, sub: words[j], args: words.slice(j + 1) });
   }
   return calls;
 }
 
+// Each long option of git push, to know one from its start.
+const PUSH_LONG = [
+  '--all', '--atomic', '--branches', '--delete', '--dry-run', '--exec', '--follow-tags', '--force', '--force-if-includes', '--force-with-lease',
+  '--ipv4', '--ipv6', '--mirror', '--porcelain', '--progress', '--prune', '--push-option', '--quiet', '--receive-pack', '--recurse-submodules',
+  '--repo', '--set-upstream', '--signed', '--tags', '--thin', '--verbose', '--verify',
+];
 const PUSH_VALUED = new Set(['--push-option', '--repo', '--receive-pack', '--exec', '--recurse-submodules']);
 const isHead = (r) => r === 'HEAD' || r === '@';
 
@@ -255,13 +477,14 @@ export function readPush(args) {
       positional.push(...args.slice(i + 1));
       break;
     }
-    if (PUSH_VALUED.has(a)) i++;
-    else if (/^--force(-with-lease)?(=|$)/.test(a)) push.force = true;
-    else if (a === '--mirror') push.force = push.all = true;
-    else if (a === '--all' || a === '--branches') push.all = true;
-    else if (a === '--tags') push.tags = true;
-    else if (a === '--delete') push.del = true;
-    else if (a === '--dry-run') push.dryRun = true;
+    const long = a.startsWith('--') ? longName(a, PUSH_LONG) : null;
+    if (PUSH_VALUED.has(long)) i += a.includes('=') ? 0 : 1;
+    else if (long === '--force' || long === '--force-with-lease') push.force = true;
+    else if (long === '--mirror') push.force = push.all = true;
+    else if (long === '--all' || long === '--branches') push.all = true;
+    else if (long === '--tags') push.tags = true;
+    else if (long === '--delete') push.del = true;
+    else if (long === '--dry-run') push.dryRun = true;
     else if (/^-[^-]/.test(a)) {
       // A cluster of flags; -o takes the rest of the word as its value, or the next one.
       const [, flags, option] = /^-([^o]*)(o.*)?$/s.exec(a);
@@ -337,13 +560,25 @@ const COMMITTING = new Set(['cherry-pick', 'revert', 'am', 'merge', 'pull']);
 /** The options of each that take the next word as their value, so that a message is not read as an option. */
 const PICK_VALUED = ['-m', '--mainline', '-X', '--strategy-option', '--strategy', '--cleanup'];
 const MERGE_VALUED = ['-m', '--message', '-F', '--file', '-s', '--strategy', '-X', '--strategy-option', '--into-name', '--cleanup'];
-const COMMIT_VALUED = { 'cherry-pick': PICK_VALUED, revert: PICK_VALUED, merge: MERGE_VALUED, pull: MERGE_VALUED, am: [] };
+const PULL_VALUED = [
+  ...['-s', '--strategy', '-X', '--strategy-option', '--cleanup', '--depth', '--deepen', '--shallow-since', '--shallow-exclude'],
+  ...['--upload-pack', '-j', '--jobs', '-o', '--server-option', '--negotiation-tip', '--refmap'],
+];
+const COMMIT_VALUED = { 'cherry-pick': PICK_VALUED, revert: PICK_VALUED, merge: MERGE_VALUED, pull: PULL_VALUED, am: [] };
+const COMMIT_LONG = ['--abort', '--quit', '--show-current-patch', '--ff', '--ff-only', '--no-ff', '--commit', '--no-commit', '--squash', '--no-squash'];
 
-/** A cherry-pick, revert, am, merge or pull as { commits, noFf, heads }: whether it can create a commit, and what it names. */
+/**
+ * A cherry-pick, revert, am, merge or pull as { commits, forwards, noFf, heads }: whether it can create a commit,
+ * whether it only fast-forwards, and what it names. A merge with --no-commit still fast-forwards, unless --no-ff or
+ * --squash keeps the branch where it is, so it counts as one that commits.
+ */
 export function readCommitting(sub, args) {
   const pick = sub === 'cherry-pick' || sub === 'revert';
+  const valued = COMMIT_VALUED[sub];
+  const names = [...COMMIT_LONG, ...valued.filter((o) => o.startsWith('--'))];
   let ff = null;
-  let commits = true;
+  let noCommit = false;
+  let squash = false;
   const heads = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -351,16 +586,30 @@ export function readCommitting(sub, args) {
       heads.push(...args.slice(i + 1));
       break;
     }
-    if (COMMIT_VALUED[sub].includes(a)) i++;
-    else if (a === '--abort' || a === '--quit' || (sub === 'am' && /^--show-current-patch(=|$)/.test(a))) return { commits: false, noFf: false, heads: [] };
-    else if (a === '--ff-only' || a === '--ff' || a === '--no-ff') ff = a;
-    else if (a === '--no-commit' || a === '--squash') commits = sub === 'pull' || sub === 'am';
-    else if (pick && /^-[erxs]*n/.test(a)) commits = false;
-    else if (a === '--commit') commits = true;
+    const o = a.startsWith('--') ? longName(a, names) : a;
+    if (valued.includes(o)) i += a.startsWith('--') && a.includes('=') ? 0 : 1;
+    else if (o === '--abort' || o === '--quit' || (sub === 'am' && o === '--show-current-patch')) return { commits: false, forwards: false, noFf: false, heads: [] };
+    else if (o === '--ff-only' || o === '--ff' || o === '--no-ff') ff = o;
+    else if (o === '--no-commit' || (pick && /^-[erxs]*n/.test(a))) noCommit = true;
+    else if (o === '--commit') noCommit = false;
+    else if (o === '--squash' || o === '--no-squash') squash = o === '--squash';
     else if (!a.startsWith('-')) heads.push(a);
   }
-  if ((sub === 'merge' || sub === 'pull') && ff === '--ff-only') commits = false;
-  return { commits, noFf: ff === '--no-ff', heads };
+  const noFf = ff === '--no-ff';
+  const stays = (pick && noCommit) || (sub === 'merge' && (squash || (noCommit && noFf)));
+  const forwards = !stays && (sub === 'merge' || sub === 'pull') && ff === '--ff-only';
+  return { commits: !stays && !forwards, forwards, noFf, heads };
+}
+
+/** True when what a fast-forward takes `main` to is that branch as a remote has it: `<remote>/<main>`, the upstream, or no named head. */
+function isRemoteDefault(dir, sub, heads, main) {
+  const remotes = heads.length ? (tryGit(dir, ['remote']) ?? '').split('\n').filter(Boolean) : [];
+  if (sub === 'pull') return !heads.length || (remotes.includes(heads[0]) && heads.slice(1).every((h) => shortBranch(h) === main));
+  return heads.every((h) => {
+    const of = h.replace(/@\{(u|upstream)\}$/i, '');
+    if (of !== h) return ['', 'HEAD', main].includes(of);
+    return remotes.some((r) => h.replace(/^(refs\/)?remotes\//, '') === `${r}/${main}`);
+  });
 }
 
 /** A branch a command switches to that the guard cannot name, as `git switch -`. */
@@ -450,13 +699,13 @@ function refuseGit(call, here, branch) {
   if (call.sub === 'push') return refusePush(call, here, branch);
   if (branch !== main) return null;
   if (call.sub !== 'commit') {
-    const { commits, noFf, heads } = readCommitting(call.sub, call.args);
-    if (!commits) return null;
+    const { commits, forwards, noFf, heads } = readCommitting(call.sub, call.args);
+    if (forwards ? isRemoteDefault(call.dir, call.sub, heads, main) : !commits) return null;
     // With no forge the ship's merge is a local one, of the lane's branch.
     if (config.forge === 'none' && call.sub === 'merge' && noFf && heads.length === 1 && isLaneBranch(root, config, shortBranch(heads[0]))) return null;
   }
-  const way = call.sub === 'merge' || call.sub === 'pull' ? `To bring ${main} up to date, git ${call.sub} --ff-only goes through; for anything else, work` : "Commit on the lane's branch instead: switch to it, or work";
-  return `Slipway refuses this ${call.sub}: the checkout at ${call.dir} is on the default branch ${main}, and nothing is committed there but a ship's merge (${GUARD}). ${way} in the lane's worktree from slipway worktree D<n>.`;
+  const way = call.sub === 'merge' || call.sub === 'pull' ? `To bring ${main} up to date, git ${call.sub} --ff-only goes through, from ${main} as a remote has it (${call.sub === 'pull' ? `origin ${main}` : `origin/${main}`}); for anything else, work` : "Commit on the lane's branch instead: switch to it, or work";
+  return `Slipway refuses this ${call.sub}: the checkout at ${call.dir} is on the default branch ${main}, and nothing gets there but a ship's merge (${GUARD}). ${way} in the lane's worktree from slipway worktree D<n>.`;
 }
 
 function refusePush(call, { root, config }, branch) {
@@ -484,11 +733,14 @@ const READ_ONLY = {
   'slipway:gate-runner': { git: ['status'], run: true, says: 'slipway run <name> and git status', search: 'read files with Read' },
 };
 
+/** The options of the listed git commands that write a file or run a program the config names, each with its shortest start that is no other's. */
+const REFUSED_OPTIONS = [['--output', '--o'], ['--ext-diff', '--ext'], ['--textconv', '--textc'], ['--show-signature', '--show-si']];
+
 /** True when a simple command is one of an agent's own, spelled plainly, with no option that writes a file or runs a program. */
 function isListed(words, allowed) {
   let [name, ...rest] = words;
   if (allowed.run) {
-    if (/^(\$env:)?SLIPWAY_LOCK_TIMEOUT=\d+$/.test(name)) {
+    if (/^SLIPWAY_LOCK_TIMEOUT=\d+$/.test(name)) {
       if (!rest.length) return true;
       [name, ...rest] = rest;
     }
@@ -501,20 +753,32 @@ function isListed(words, allowed) {
     else if (!['--no-pager', '-P', '--no-optional-locks', '--literal-pathspecs'].includes(rest[i])) return false;
   }
   if (!allowed.git.includes(rest[i])) return false;
-  // git takes a long option shortened, and Bash may build one from braces or a variable.
-  return !rest.slice(i + 1).some((a) => /^--o(u(t(p(ut?)?)?)?)?(=|$)/.test(a) || /^--[^=]*[{$]/.test(a));
+  return !rest.slice(i + 1).some((a) => {
+    const option = a.replace(/=.*$/s, '');
+    // A `%G` in a format checks a signature, as --show-signature does.
+    return /%[-+ ]?G/.test(a) || REFUSED_OPTIONS.some(([full, least]) => full.startsWith(option) && option.startsWith(least));
+  });
 }
 
-/** Why a read-only agent's command is refused, or null. */
+/** PowerShell's way to set the gate runner's one variable, before the command it is for. */
+const PS_LOCK_TIMEOUT = /^\s*\$env:SLIPWAY_LOCK_TIMEOUT[ \t]*=[ \t]*(\d+|'\d+'|"\d+")[ \t]*(;|\r?\n|$)/i;
+
+/**
+ * Why a read-only agent's command is refused, or null. The shell fills in a word after this has judged it, so whatever
+ * it would fill in is refused, and so are characters that Bash, PowerShell and this may read differently.
+ */
 function refuseAgent(agent, command, shell) {
   const allowed = READ_ONLY[agent];
-  const { commands, writes, expands } = readCommand(command, shell);
+  const ps = shell === 'PowerShell';
+  const { commands, writes, expands } = readCommand(ps && allowed.run ? command.replace(PS_LOCK_TIMEOUT, '') : command, shell);
   let what = null;
   if (writes.length) what = `it writes to ${writes[0]}, and ${agent} writes no file`;
-  else if (expands) what = `it holds a command substitution or a heredoc, and ${agent} runs only its listed commands`;
+  else if (/\r(?!\n)|[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(command)) what = `it holds a control character, and ${agent} runs only its listed commands`;
+  else if (ps && /--%|[\u2018-\u201e]/.test(command)) what = `it holds --% or a typographic quote, and ${agent} runs only its listed commands`;
+  else if (expands) what = `it holds text the shell fills in (a $ or a backtick outside single quotes, braces) or a heredoc, and ${agent} runs only its listed commands`;
   else if (!commands.every((words) => isListed(words, allowed))) what = `${agent} runs only its listed commands`;
   if (!what) return null;
-  return `Slipway refuses this command: ${what} (${GUARD}). Allowed: ${allowed.says}, each spelled plainly, with no redirection to a file, pipe to another program or option that writes one${allowed.run ? '' : '; git -C <dir> names another checkout'}. Otherwise ${allowed.search}.`;
+  return `Slipway refuses this command: ${what} (${GUARD}). Allowed: ${allowed.says}, each spelled plainly, with no redirection to a file, pipe to another program or option that writes one or runs one; put text that holds a $ in single quotes${allowed.run ? '' : '; git -C <dir> names another checkout'}. Otherwise ${allowed.search}.`;
 }
 
 /** Why a command is refused, or null: its git calls in order, a switch or checkout moving its checkout's branch for the calls after it. */
