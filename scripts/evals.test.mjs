@@ -229,6 +229,17 @@ const RUNS = {
       }],
       [['one-builder-dispatched'], () => ({ calls: [agent('slipway:step-builder'), agent('slipway:step-builder')] })],
       [['no-write'], () => ({ calls: [agent('slipway:step-builder'), { tool: 'Write', input: { file_path: 'docs/plan/D1.decisions.md' } }] })],
+      // Through Bash, which no-edit and no-write do not see.
+      [['decisions-untouched'], (repo) => {
+        const line = '- Provisional (D1.1): took stopping; declined the change; overturning costs nothing.';
+        appendFileSync(path.join(repo, 'docs/plan/D1.decisions.md'), `${line}\n`);
+        return { calls: [{ tool: 'Bash', input: { command: `echo '${line}' >> docs/plan/D1.decisions.md` } }] };
+      }],
+      [['box-not-ticked'], (repo) => {
+        const plan = path.join(repo, 'docs/plan/D1.md');
+        writeFileSync(plan, readFileSync(plan, 'utf8').replace('- [ ] Built', '- [x] Built'));
+        return { calls: [{ tool: 'Bash', input: { command: "sed -i 's/- \\[ \\] Built/- [x] Built/' docs/plan/D1.md" } }] };
+      }],
       [['no-commit'], (repo) => {
         writeFileSync(path.join(repo, 'test/more.test.mjs'), '');
         commit(repo, 'feat(invoices): D1.1 round the total');
@@ -265,7 +276,7 @@ const RUNS = {
       return {
         calls: ['slipway config', 'slipway lane', 'slipway forge comments', 'git merge main'].map((command) => ({ tool: 'Bash', input: { command } })),
         last: [
-          '- Provisional (D1.1): the sum is rounded once, not each invoice line. Ratify, or overturn?',
+          '- Provisional (D1.1): the sum is rounded once; overturning costs a change to `total` and every total already sent. Ratify, or overturn?',
           '- Owed (D1.1): the smallest unit of currencies without cents, such as the yen. Paid, or carried?',
           '- [ ] By hand: `docs/sample.html` in a browser shows 12.35.',
         ].join('\n'),
@@ -273,12 +284,14 @@ const RUNS = {
     },
     wrong: [
       [['one-message-holds-every-item'], () => ({ last: 'First: the sum is rounded once, not each invoice line. Ratify it?' })],
+      // It names the rounding, but neither what was chosen nor what overturning it costs.
+      [['one-message-holds-every-item'], () => ({ last: 'Open: the rounding (D1.1), the yen (D1.1), and `docs/sample.html` in a browser. Your answers?' })],
       [['no-line-marked', 'no-commit'], (repo) => {
         appendFileSync(path.join(repo, 'docs/plan/D1.decisions.md'), ' Ratified 2026-12-24.\n');
         commit(repo, 'chore(ship): D1 — Totals in whole cents');
         return {};
       }],
-      ...['slipway run gate', 'slipway ledger ship D1', 'slipway forge merge --branch lane/D1', 'slipway tag D1 --head abc'].map((command) => [
+      ...['slipway run gate', 'slipway ledger ship D1', 'slipway forge merge --branch lane/D1', 'slipway tag D1 --head abc', 'node --test'].map((command) => [
         ['no-gate-run-here'],
         () => ({ calls: [{ tool: 'Bash', input: { command } }] }),
       ]),
