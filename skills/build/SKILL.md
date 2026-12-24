@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Build $ARGUMENTS
 
-The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read their short reports, decide continue or stop. You write no code and run no check, test or build in this context; the agents do. They run in the background: start one, end the turn, and its completion notice starts the next. One builder at a time: start none, and review nothing, while one is running; the plan's boxes and `git log` say what is done. A tool named here that you do not see may be deferred: look for it with ToolSearch before calling it missing.
+The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read their short reports, decide continue or stop. You write no code and run no check, test or build in this context; the agents do. They run in the background: start one, end the turn, and its completion notice starts the next; when the call itself returns the report, go on in the same turn. One builder at a time: start none, and review nothing, while one is running; the plan's boxes and `git log` say what is done. A tool named here that you do not see may be deferred: look for it with ToolSearch before calling it missing.
 
 1. **The lane.** Run `slipway lane`, with `D<n>` alone when an argument names one (never `D<n>.<k>`: that prints the step's text, which is the builder's). The lane comes from the current branch; elsewhere the argument names it. It prints the status, `CI:`, the branch, the plan, the decisions file, the worktree and the next step.
    - The branch printed as `(checked out)`: this session is in the lane's checkout, whatever the worktree line says. Go on.

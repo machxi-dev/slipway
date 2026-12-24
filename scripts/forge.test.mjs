@@ -73,6 +73,23 @@ test('forge none: no pull request or CI, and the merge is a local --no-ff merge 
   assert.equal(existsSync(file), false, 'the lane’s local comments go with it');
 });
 
+test('forge none: merge --branch merges the lane from the main checkout, where a bare merge is refused (D8)', (t) => {
+  const { origin, repo } = ready(t, 'none');
+  assert.equal(slipway(repo, ['worktree', 'D1']).code, 0);
+  const wt = path.join(path.dirname(repo), 'clone-D1');
+  git(wt, 'commit', '-q', '--allow-empty', '-m', 'feat: D1.1 a');
+  const before = git(repo, 'rev-parse', 'main');
+  const bare = slipway(repo, ['forge', 'merge']);
+  assert.notEqual(bare.code, 0);
+  assert.match(bare.stderr, /run the merge from the lane's branch, not main/);
+  assert.equal(git(repo, 'rev-parse', 'main'), before, 'nothing merged');
+  const r = slipway(repo, ['forge', 'merge', '--branch', 'lane/D1']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^merged lane\/D1 into main/m);
+  assert.deepEqual(git(repo, 'rev-list', '--parents', '-n', '1', 'main').split(' ').slice(1), [before, git(wt, 'rev-parse', 'HEAD')]);
+  assert.equal(git(origin, 'rev-parse', 'main'), git(repo, 'rev-parse', 'main'), 'pushed');
+});
+
 test('forge github goes through gh: an open pull request is reused, and a run is read on the pushed head', (t) => {
   const { repo } = ready(t, 'github');
   git(repo, 'checkout', '-q', '-b', 'lane/D2');

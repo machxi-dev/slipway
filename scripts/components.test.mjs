@@ -9,7 +9,7 @@ const SKILLS = ['plan', 'scope', 'build', 'ship', 'adr', 'init'];
 // Each file's size measured at v0.2, rounded up to the next 512 bytes (docs/measurements.md). A file that must grow
 // past its ceiling raises it here, in the same diff, on purpose.
 const CEILINGS = {
-  'skills/plan/SKILL.md': 3072,
+  'skills/plan/SKILL.md': 3584, // raised in D8.1: it leaves a lane's worktree first
   // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree.
   'skills/scope/SKILL.md': 7168,
   'skills/build/SKILL.md': 6656, // raised in D8.1: it enters the lane worktree, and goes on from its agents' notices
@@ -228,13 +228,15 @@ test('scope enters the lane worktree and ship leaves it, each with its fallback 
   const open = skillStep('scope', 9);
   inOrder(open, ['`slipway worktree D<n>`', '`EnterWorktree` with that path', 'ToolSearch', 'Without it, or on a refusal', 'starts a session in the worktree'], 'scope step 9');
   assert.match(skillStep('scope', 10), /`\/slipway:build` in this session/, 'scope names build as the next move here');
+  for (const skill of ['plan', 'scope']) assert.match(skillStep(skill, 1), /^1\. \*\*[^*]+\*\* A session still inside (a|another) lane's worktree leaves it first: `ExitWorktree`[^.]*, keeping it/, `${skill} leaves a lane's worktree before it switches branches`);
+  assert.match(skillStep('plan', 1), /given its own branch, or started in a checkout, has nothing to exit/);
   for (const skill of ['build', 'ship']) {
     const lane = skillStep(skill, 1);
     inOrder(lane, ['`slipway lane`', '`(checked out)`', '`EnterWorktree`', '`lane.worktree`', 'then `slipway lane` again', 'Without the tool, or on a refusal, stop', 'start a session in the worktree'], `${skill} step 1`);
     assert.match(lane, /another lane's worktree, `ExitWorktree` first/, `${skill} leaves one lane before it enters another`);
     assert.match(read(`skills/${skill}/SKILL.md`), /ToolSearch before calling it missing/, `${skill} looks for a deferred tool`);
   }
-  inOrder(skillStep('ship', 7), ['Under `forge: none`, leave the worktree first', 'the merge is then local'], 'ship step 7');
+  inOrder(skillStep('ship', 7), ['Under `forge: none`, leave the worktree first', '`slipway forge merge --branch <lane branch>`', 'the merge is then local'], 'ship step 7');
   inOrder(skillStep('ship', 9), ['`ExitWorktree`, keeping it', 'A session that started in the worktree has nothing to exit', '`slipway worktree remove D<n>`'], 'ship step 9');
 });
 
@@ -246,6 +248,7 @@ test('build pins no model and asks for no foreground agent (D8)', () => {
   // The gate runner's own Bash command stays in the foreground; it is the agents that do not.
   for (const skill of ['scope', 'build', 'ship']) assert.doesNotMatch(read(`skills/${skill}/SKILL.md`), /foreground/i, `${skill} asks for a foreground agent`);
   assert.match(text, /end the turn, and its completion notice starts the next/);
+  for (const skill of ['build', 'ship']) assert.match(read(`skills/${skill}/SKILL.md`), /when the call itself returns the report, go on in the same turn/, `${skill} goes on when an agent ran in the foreground`);
   assert.match(text, /start none, and review nothing, while one is running/);
   assert.match(skillStep('build', 3), /end the turn\. When its report arrives/);
   assert.match(skillStep('build', 5), /end the turn\. Go on when every report has arrived/);
