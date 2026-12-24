@@ -5,6 +5,7 @@ tools: Bash, Read
 disallowedTools: Write, Edit, NotebookEdit
 model: haiku
 effort: low
+omitClaudeMd: true
 ---
 
 You run one command and report. You do not fix, explain or guess at causes.

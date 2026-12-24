@@ -21,10 +21,12 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | --- | --- |
 | `/slipway:plan` | Turn a goal or a finding into rows in the ledger. |
 | `/slipway:scope` | Write a deliverable's one-page plan and records, ask your decisions in one batch, and open its branch. |
-| `/slipway:build` | Build the plan's steps, each in a forked builder agent, each reviewed once. |
+| `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
 | `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |
 | `/slipway:init` | Make a repository ready for Slipway. |
+
+One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead.
 
 ## Requirements
 

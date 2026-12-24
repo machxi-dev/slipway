@@ -2,6 +2,18 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
 
+## Unreleased
+
+### Changed
+
+- One session goes from `/slipway:plan` to `/slipway:ship`: `/slipway:scope` moves it into the lane's worktree with `EnterWorktree`, `/slipway:build` and `/slipway:ship` enter it when run from elsewhere with `D<n>`, and `/slipway:ship` leaves it with `ExitWorktree` before removing it, or before the local merge under `forge: none`. Claude Code may ask once when entering. Without the tool, or on a refusal, the operator starts a session in the worktree, as before; no skill or agent tells Claude to `cd` there any more (§4.2, §4.5).
+- `/slipway:build` starts each agent, ends its turn and goes on from the completion notice, never starting a builder while one is running, and `/slipway:ship` does the same for its gate runner and fix-forwards. The build orchestrator runs on the session's model and effort, not on `sonnet` at medium, since a skill's own setting holds for one turn only. Under `claude -p`, set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to `0` for steps longer than ten minutes (§4.4, §6).
+- The gate runner starts without the `CLAUDE.md` files (`omitClaudeMd: true`), since its prompt holds all it needs (§6).
+
+### Fixed
+
+- `/slipway:scope` and the `adr-author` agent read how a record is written from `skills/adr/writing-a-record.md`, instead of being sent to `/slipway:adr`, a skill Claude cannot load itself (§4.1).
+
 ## 0.5.0 — 2026-12-21
 
 ### Added

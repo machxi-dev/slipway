@@ -10,10 +10,12 @@ const SKILLS = ['plan', 'scope', 'build', 'ship', 'adr', 'init'];
 // past its ceiling raises it here, in the same diff, on purpose.
 const CEILINGS = {
   'skills/plan/SKILL.md': 3072,
-  'skills/scope/SKILL.md': 6656, // raised in D3.1: branch-first scope reads rows on the lane branches too
-  'skills/build/SKILL.md': 5632,
-  'skills/ship/SKILL.md': 6144,
-  'skills/adr/SKILL.md': 4608,
+  // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree.
+  'skills/scope/SKILL.md': 7168,
+  'skills/build/SKILL.md': 6656, // raised in D8.1: it enters the lane worktree, and goes on from its agents' notices
+  'skills/ship/SKILL.md': 7168, // raised in D8.1: it enters the lane worktree and leaves it
+  'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
+  'skills/adr/writing-a-record.md': 3072,
   'skills/init/SKILL.md': 5120,
   'agents/step-builder.md': 4096,
   'agents/code-reviewer.md': 2560,
@@ -40,6 +42,20 @@ export function frontmatter(text) {
 }
 
 const skillDirs = () => (existsSync(path.join(PLUGIN_ROOT, 'skills')) ? readdirSync(path.join(PLUGIN_ROOT, 'skills')) : []);
+/** Every markdown file a skill keeps, its SKILL.md and what it is read with, relative to the plugin. */
+const skillFiles = () =>
+  skillDirs().flatMap((d) =>
+    readdirSync(path.join(PLUGIN_ROOT, 'skills', d))
+      .filter((f) => f.endsWith('.md'))
+      .map((f) => `skills/${d}/${f}`),
+  );
+const read = (f) => readFileSync(path.join(PLUGIN_ROOT, f), 'utf8');
+/** The numbered step `n` of a skill, up to the next one, whitespace folded. */
+const skillStep = (skill, n) => {
+  const m = new RegExp(`^${n}\\. [\\s\\S]*?(?=^${n + 1}\\. |^Never:|(?![\\s\\S]))`, 'm').exec(read(`skills/${skill}/SKILL.md`));
+  assert.ok(m, `skills/${skill}/SKILL.md has no step ${n}`);
+  return m[0].replace(/\s+/g, ' ');
+};
 const agentFiles = () => (existsSync(path.join(PLUGIN_ROOT, 'agents')) ? readdirSync(path.join(PLUGIN_ROOT, 'agents')).filter((f) => f.endsWith('.md')) : []);
 
 test('each skill is one of the six, named for its folder, typed by the operator only (§3.2, §4.1)', () => {
@@ -54,7 +70,7 @@ test('each skill is one of the six, named for its folder, typed by the operator 
 });
 
 test('skills and agents stay under their byte ceilings (§4.1)', () => {
-  const files = [...skillDirs().map((d) => `skills/${d}/SKILL.md`), ...agentFiles().map((f) => `agents/${f}`)];
+  const files = [...skillFiles(), ...agentFiles().map((f) => `agents/${f}`)];
   for (const f of files) {
     const size = statSync(path.join(PLUGIN_ROOT, f)).size;
     const ceiling = CEILINGS[f];
@@ -157,7 +173,7 @@ test('shellProblems names what makes a command more than one plain command (D2)'
 
 test('skill, agent and template code spans are plain commands (D2)', () => {
   const files = [
-    ...skillDirs().map((d) => `skills/${d}/SKILL.md`),
+    ...skillFiles(),
     ...agentFiles().map((f) => `agents/${f}`),
     'templates/plan.md',
   ].filter((f) => existsSync(path.join(PLUGIN_ROOT, f)));
@@ -190,6 +206,78 @@ test('the step builder has no Skill or Agent tool', () => {
   assert.ok(tools.includes('Read'), 'it reads its conventions skills with Read');
   // Skill would bring Claude Code's skill listing into its load (§7); Agent would let it review its own diff (§4.4).
   for (const tool of ['Skill', 'Agent', 'Task']) assert.ok(!tools.includes(tool), `agents/step-builder.md has the ${tool} tool`);
+});
+
+test('no skill or agent tells Claude to cd into the worktree (D8)', () => {
+  for (const f of [...skillFiles(), ...agentFiles().map((a) => `agents/${a}`)]) {
+    read(f)
+      .split('\n')
+      .forEach((line, i) => assert.doesNotMatch(line, /\bcd\b|\bSet-Location\b|\bpushd\b/, `${f}:${i + 1} tells Claude to change folder`));
+  }
+});
+
+test('scope enters the lane worktree and ship leaves it, each with its fallback (D8)', () => {
+  const inOrder = (text, words, where) => {
+    let at = -1;
+    for (const w of words) {
+      const next = text.indexOf(w, at + 1);
+      assert.ok(next > at, `${where} does not say "${w}"${at < 0 ? '' : ' after what comes before it'}`);
+      at = next;
+    }
+  };
+  const open = skillStep('scope', 9);
+  inOrder(open, ['`slipway worktree D<n>`', '`EnterWorktree` with that path', 'ToolSearch', 'Without it, or on a refusal', 'starts a session in the worktree'], 'scope step 9');
+  assert.match(skillStep('scope', 10), /`\/slipway:build` in this session/, 'scope names build as the next move here');
+  for (const skill of ['build', 'ship']) {
+    const lane = skillStep(skill, 1);
+    inOrder(lane, ['`slipway lane`', '`(checked out)`', '`EnterWorktree`', '`lane.worktree`', 'then `slipway lane` again', 'Without the tool, or on a refusal, stop', 'start a session in the worktree'], `${skill} step 1`);
+    assert.match(lane, /another lane's worktree, `ExitWorktree` first/, `${skill} leaves one lane before it enters another`);
+    assert.match(read(`skills/${skill}/SKILL.md`), /ToolSearch before calling it missing/, `${skill} looks for a deferred tool`);
+  }
+  inOrder(skillStep('ship', 7), ['Under `forge: none`, leave the worktree first', 'the merge is then local'], 'ship step 7');
+  inOrder(skillStep('ship', 9), ['`ExitWorktree`, keeping it', 'A session that started in the worktree has nothing to exit', '`slipway worktree remove D<n>`'], 'ship step 9');
+});
+
+test('build pins no model and asks for no foreground agent (D8)', () => {
+  const text = read('skills/build/SKILL.md');
+  const fm = frontmatter(text);
+  assert.equal(fm.model, undefined, 'a skill\'s model holds for one turn, and build runs over many');
+  assert.equal(fm.effort, undefined, 'a skill\'s effort holds for one turn, and build runs over many');
+  // The gate runner's own Bash command stays in the foreground; it is the agents that do not.
+  for (const skill of ['scope', 'build', 'ship']) assert.doesNotMatch(read(`skills/${skill}/SKILL.md`), /foreground/i, `${skill} asks for a foreground agent`);
+  assert.match(text, /end the turn, and its completion notice starts the next/);
+  assert.match(text, /start none, and review nothing, while one is running/);
+  assert.match(skillStep('build', 3), /end the turn\. When its report arrives/);
+  assert.match(skillStep('build', 5), /end the turn\. Go on when every report has arrived/);
+  assert.match(read('skills/ship/SKILL.md'), /end the turn, and go on when its report arrives/);
+});
+
+/** Where a text sends Claude to one of the plugin's own skills, none of which it can load (disable-model-invocation). */
+export function unloadable(text) {
+  const out = [];
+  for (const m of text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/[\w-]+\/SKILL\.md/g)) out.push(m[0]);
+  for (const m of text.matchAll(/\b(?:as|follow|see|read|use|invoke|load|call|per)\s+(?:the\s+)?`?\/slipway:[a-z]+/gi)) out.push(m[0]);
+  for (const m of text.matchAll(/`?\/slipway:[a-z]+`?\s+(?:says|describes|explains)\b/g)) out.push(m[0]);
+  for (const m of text.matchAll(/\bthe `?Skill`? tool\b/g)) out.push(m[0]);
+  return out;
+}
+
+test('no skill or agent sends Claude to a skill it cannot load (D8)', () => {
+  assert.ok(unloadable('written as `/slipway:adr` says').length, 'the wording scope had is found');
+  assert.ok(unloadable('Follow `${CLAUDE_PLUGIN_ROOT}/skills/adr/SKILL.md`, reading it first').length, 'and the one adr-author had');
+  assert.deepEqual(unloadable('the next move is `/slipway:ship`; offer `/slipway:plan`'), [], 'a command named for the operator is not one');
+  for (const f of [...skillFiles(), ...agentFiles().map((a) => `agents/${a}`)]) {
+    const text = read(f);
+    assert.deepEqual(unloadable(text), [], `${f} sends Claude to a skill it cannot load`);
+    for (const m of text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([\w./-]*\w)/g)) assert.ok(existsSync(path.join(PLUGIN_ROOT, m[1])), `${f} names ${m[1]}, which the plugin does not have`);
+  }
+  for (const f of ['skills/adr/SKILL.md', 'skills/scope/SKILL.md', 'agents/adr-author.md']) {
+    assert.ok(read(f).includes('${CLAUDE_PLUGIN_ROOT}/skills/adr/writing-a-record.md'), `${f} reads how a record is written`);
+  }
+});
+
+test('the gate runner omits CLAUDE.md (D8)', () => {
+  assert.equal(frontmatter(read('agents/gate-runner.md')).omitClaudeMd, 'true');
 });
 
 test('no skill, agent, template or hook runs worktree clean (D5)', () => {
