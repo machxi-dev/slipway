@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { bumpVersion, readVersion } from './release.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
@@ -162,14 +162,20 @@ test('tag makes one tag where there is no plugin manifest', (t) => {
   for (const where of [repo, origin]) assert.equal(git(where, 'tag', '-l'), 'v1.2.0');
 });
 
-test('tag makes no plugin tag, and says so, where plugin.json does not hold the released version', (t) => {
-  for (const [version, holds] of [['0.9.0', 'version 0.9.0'], [undefined, 'no version']]) {
-    const { origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version } });
-    const r = run();
-    assert.equal(r.code, 0, r.stderr);
-    assert.equal(r.stdout, `v1.2.0 ${merge}\nno shop-tools--v1.2.0: .claude-plugin/plugin.json holds ${holds}\n`);
-    assert.equal(git(origin, 'tag', '-l'), 'v1.2.0');
-  }
+test('tag makes no plugin tag, and says so, where plugin.json holds another version', (t) => {
+  const { origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version: '0.9.0' } });
+  const r = run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `v1.2.0 ${merge}\nno shop-tools--v1.2.0: .claude-plugin/plugin.json holds version 0.9.0\n`);
+  assert.equal(git(origin, 'tag', '-l'), 'v1.2.0');
+});
+
+test('tag makes the plugin tag where plugin.json holds no version', (t) => {
+  const { origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools' } });
+  const r = run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `v1.2.0 ${merge}\nshop-tools--v1.2.0 ${merge}\n`);
+  assert.equal(git(origin, 'tag', '-l'), 'shop-tools--v1.2.0\nv1.2.0');
 });
 
 test('tag stops before making either tag when one exists', (t) => {
@@ -193,4 +199,21 @@ test('tag leaves nothing behind when the second tag cannot be made', (t) => {
   assert.notEqual(r.code, 0);
   assert.match(r.stderr, /git tag not a ref--v1\.2\.0: /);
   for (const where of [repo, origin]) assert.equal(git(where, 'tag', '-l'), '');
+});
+
+test('tag leaves neither tag, here or on origin, when origin refuses one, and a rerun finishes', (t) => {
+  const { repo, origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version: '1.2.0' } });
+  const hook = path.join(origin, 'hooks', 'update');
+  mkdirSync(path.dirname(hook), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\ncase "$1" in refs/tags/shop-tools--*) echo "protected tag" >&2; exit 1;; esac\n', { mode: 0o755 });
+  const r = run();
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /git push --atomic origin refs\/tags\/v1\.2\.0 refs\/tags\/shop-tools--v1\.2\.0: [^]*protected tag/);
+  assert.equal(git(origin, 'tag', '-l'), '', 'the tag origin would take does not land alone');
+  assert.equal(git(repo, 'tag', '-l'), '', 'a tag left here would stop the rerun');
+  rmSync(hook);
+  const again = run();
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.stdout, `v1.2.0 ${merge}\nshop-tools--v1.2.0 ${merge}\n`);
+  for (const where of [repo, origin]) assert.equal(git(where, 'tag', '-l'), 'shop-tools--v1.2.0\nv1.2.0');
 });

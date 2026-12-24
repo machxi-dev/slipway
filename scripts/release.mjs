@@ -122,9 +122,10 @@ export function tagName(root, config, n) {
 
 /**
  * The second tag of a release in a plugin repository: `<plugin name>--v<version>`, the name Claude Code resolves a
- * plugin dependency's version range against. Claude Code reads the version in plugin.json at the tagged commit, so
- * a plugin.json that holds another version, or none, gets no tag. Returns { name } or { skipped: <why> }, or {}
- * where there is no release block or no plugin.json.
+ * plugin dependency's version range against. Claude Code takes the version from the tag, not from plugin.json, so a
+ * tag over a plugin.json that holds another version would pass a plugin off as a release it says it is not: that one
+ * is skipped, as `claude plugin tag` refuses it. A plugin.json that holds none gets the tag, its version being the
+ * marketplace entry's. Returns { name } or { skipped: <why> }, or {} where there is no release block or no plugin.json.
  */
 function pluginTag(root, config) {
   const file = path.join(root, PLUGIN_MANIFEST);
@@ -133,14 +134,15 @@ function pluginTag(root, config) {
   if (!plugin.name) throw usage(`${PLUGIN_MANIFEST} holds no name`);
   const version = currentVersion(root, config);
   const name = `${plugin.name}--v${version}`;
-  if (plugin.version === version) return { name };
-  return { skipped: `no ${name}: ${PLUGIN_MANIFEST} holds ${plugin.version ? `version ${plugin.version}` : 'no version'}` };
+  if (!plugin.version || plugin.version === version) return { name };
+  return { skipped: `no ${name}: ${PLUGIN_MANIFEST} holds version ${plugin.version}` };
 }
 
 /**
  * Tag the merge commit of a lane: the commit on the default branch whose second parent is the lane's head
  * (§14). `commit` overrides the search (a squash merge has no second parent). Never moves a tag.
- * A plugin repository's release gets its second tag on the same commit; every name is checked before one is made.
+ * A plugin repository's release gets its second tag on the same commit; every name is checked before one is made,
+ * and a run that fails leaves no tag, here or on origin, so that the next one can finish.
  * Returns { names, sha, skipped }, the release tag first.
  */
 export function tag(root, config, n, { head, commit, title = '', pr = '' } = {}) {
@@ -172,6 +174,7 @@ export function tag(root, config, n, { head, commit, title = '', pr = '' } = {})
       .find((p) => p[2] === full)?.[0];
     if (!sha) throw usage(`no merge commit on ${ref} has ${head} as its second parent`);
   }
+  const untag = (made) => made.forEach((name) => git(root, ['tag', '-d', name]));
   const dir = mkdtempSync(path.join(tmpdir(), 'slipway-tag-'));
   try {
     const msg = path.join(dir, 'message');
@@ -179,16 +182,20 @@ export function tag(root, config, n, { head, commit, title = '', pr = '' } = {})
     names.forEach((name, i) => {
       const t = git(root, ['tag', '-a', '--cleanup=verbatim', '-F', msg, name, sha]);
       if (t.status === 0) return;
-      // Nothing is pushed yet: the one this run just made goes, or it would stop the next run.
-      for (const made of names.slice(0, i)) git(root, ['tag', '-d', made]);
+      untag(names.slice(0, i));
       throw new Error(`git tag ${name}: ${t.stderr.trim()}`);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   if (origin) {
-    const p = git(root, ['push', 'origin', ...refs]);
-    if (p.status !== 0) throw new Error(`git push origin ${refs.join(' ')}: ${p.stderr.trim()}`);
+    // Both tags land or neither does. One tag needs no --atomic, which not every server supports.
+    const args = ['push', ...(refs.length > 1 ? ['--atomic'] : []), 'origin', ...refs];
+    const p = git(root, args);
+    if (p.status !== 0) {
+      untag(names);
+      throw new Error(`git ${args.join(' ')}: ${p.stderr.trim()}`);
+    }
   }
   return { names, sha, skipped: plugin.skipped };
 }
