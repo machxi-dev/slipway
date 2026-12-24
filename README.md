@@ -56,7 +56,10 @@ git worktree add --detach ../slipway-plugin origin/main     # once: the copy of 
 claude --plugin-dir ../slipway-plugin                       # load it for one session
 node --test                                                 # the scripts' tests
 claude plugin validate . --strict                           # the manifests and every skill's and agent's frontmatter
+slipway run evals                                           # before a release: what the skills make Claude do (paid)
 ```
+
+`slipway run evals` runs the five cases in `evals/` with `claude plugin eval`: plan commits nothing on the default branch, scope asks its decisions in one message before it writes, build's orchestrator edits nothing itself, a reviewer changes no file, and ship stops once, at the decisions. Each case is three real sessions, so every run is paid model usage; run it by hand before a release, never in CI. It needs macOS, or Linux or WSL2 with `bubblewrap` and `socat` installed, since Claude Code runs these cases only inside its sandbox. Options go after the name, such as `--case "ship-*" --runs 1` for one case once, `--max-cost-usd 10` for a ceiling, or `--trust-plugin` where no terminal can answer the trust question. The report stays in `evals/results/`, which git ignores.
 
 Claude Code loads the plugin from a separate worktree of `main`, not from the copy you edit. It treats every file under a `--plugin-dir` path as sensitive and refuses edits to it, so a session that loaded this working copy could not change it. Every lane shares that one worktree, so refresh it only between lanes, when none is open; the next lane then runs on what the last one shipped:
 

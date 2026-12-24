@@ -399,6 +399,8 @@ slipway/                             the repository; also its own marketplace
   bin/slipway                        the command runner and the plugin's verbs, on the Bash tool's PATH
   bin/slipway.cmd                    the same runner for cmd.exe and the PowerShell tool
   scripts/*.mjs, scripts/*.test.mjs  dependency-free Node 20; `node --test`
+  evals/<case>/                      prompt.md, case.yaml, setup.sh, graders/*.md: what the skills make Claude do,
+                                     run by `slipway run evals` before a release (§13.2)
   templates/                         ledger.md, roadmap.md, shipped.md, record.md, process-record.md, plan.md,
                                      decisions.md, slipway.config.json, rules-loader.md, settings-fragment.json
   docs/design.md                     this document; docs/spikes/ the two spikes' outcomes;
@@ -422,6 +424,10 @@ claude --plugin-dir ..\slipway-plugin
 ```
 
 run from the repository, loads the plugin for one session without installing, from a separate worktree of `main` rather than the working copy. Claude Code treats every file under a `--plugin-dir` path as sensitive and refuses edits to it, so a session that loaded the working copy could not edit it (found on 2.1.332). Every lane shares that worktree, so it is refreshed only when no lane is open, `git fetch origin` then `git -C ..\slipway-plugin checkout --detach origin/main`, and a new session or `/reload-plugins` takes the new text; a lane thus runs on what the last one shipped, never on its own edits. `claude plugin validate . --strict` checks the manifest and every skill's and agent's frontmatter, and runs in CI. The scripts are tested with `node --test` against temporary git repositories.
+
+None of that says what a skill makes Claude do. `evals/` does, for five rules, each a case of `claude plugin eval` on a scratch repository its `setup.sh` makes: plan commits nothing on the default branch; scope asks its decisions in one message and writes nothing first; build's orchestrator edits nothing itself, here where its builder is blocked and the temptation is greatest; a reviewer changes no file; ship stops once, with every open line and every item done by hand in one message. The graders read tool calls, files, the branches' logs and the last message; one, on scope's message, is a rubric a second model judges. Each case is one turn with nobody to answer, no remote, no `gh` and no `EnterWorktree`, so what follows an answer, a worktree or a pull request is not covered. The builder's and the reviewers' tool calls may stand in the same transcript as the orchestrator's, which is why the build case gives its builder nothing to write.
+
+`slipway run evals` runs the suite by hand before a release, never in the gate or in CI: every case is three real sessions, paid model usage, and their scores vary. It runs no baseline without the plugin, where the commands the cases type do not exist; the report stays local and `evals/results/` out of git. Claude Code runs a case that may use Bash only inside its sandbox, so the suite needs macOS, or Linux or WSL2 with `bubblewrap` and `socat`, not native Windows. `scripts/evals.test.mjs` runs with the other tests and calls no model: it checks the cases' format, runs each `setup.sh`, and tries each grader but the rubric on the wanted behaviour and on one it must fail.
 
 ### 13.3 Publishing
 

@@ -7,6 +7,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Added
 
 - `slipway tag`, and so `/slipway:ship`, tags a plugin repository's release a second time on the same commit, `<plugin name>--v<version>`, the name Claude Code resolves a plugin dependency's version range against. It applies where there is a `release` block and a `.claude-plugin/plugin.json`, unless that file holds another version than the released one; both names are checked, here and on origin, before either is made, origin takes both or neither, a refused push leaves no tag behind, and the command prints one line per tag, the release tag first. The `release.tag` tag and its GitHub Release stay as they are. A tag ruleset on the forge must cover the new name too (§4.5 step 8, §13.3).
+- An eval suite for Slipway itself, `evals/`, run with `slipway run evals`: five cases for `claude plugin eval` on what the plan, scope, build and ship skills and a reviewer make Claude do. Each run is paid model usage, so it is run by hand before a release, never in the gate or CI (§13.2).
 
 ### Changed
 

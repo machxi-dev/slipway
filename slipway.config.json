@@ -12,7 +12,8 @@
   "commands": {
     "check": "node --test",
     "step-check": "node --test",
-    "gate": "node --test && claude plugin validate . --strict"
+    "gate": "node --test && claude plugin validate . --strict",
+    "evals": "claude plugin eval . --scaffold --ablation none --no-publish --allow-tools Bash Edit Write"
   },
   "ci": { "default": "on", "workflow": "test.yml", "main": "on" },
   "merge": "merge-commit",
