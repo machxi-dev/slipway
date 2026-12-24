@@ -6,24 +6,24 @@ import { spawnSync } from 'node:child_process';
 import { PLUGIN_ROOT, git, slipway, tempRepo } from './testing.mjs';
 import { digestFiles, loadConfig } from './config.mjs';
 import { renderDigests } from './digest.mjs';
-import { gitCalls, readPush, splitCommand } from './guard.mjs';
+import { gitCalls, guard, readCommand, readPush, splitCommand } from './guard.mjs';
 
 const entry = JSON.parse(readFileSync(path.join(PLUGIN_ROOT, 'hooks/hooks.json'), 'utf8')).hooks.PreToolUse?.[0];
 const hook = entry?.hooks[0];
 
 /** Run the hook as Claude Code would: exec form, the plugin root substituted, the tool call on stdin. */
-const run = (cwd, tool_name, tool_input, raw) =>
+const run = (cwd, tool_name, tool_input, raw, agent_type) =>
   spawnSync(
     hook.command === 'node' ? process.execPath : hook.command,
     hook.args.map((a) => a.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN_ROOT)),
     {
-      input: raw ?? JSON.stringify({ cwd, hook_event_name: 'PreToolUse', tool_name, tool_input }),
+      input: raw ?? JSON.stringify({ cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, agent_type }),
       encoding: 'utf8',
       cwd: path.parse(cwd).root,
     },
   );
 
-/** The reason a call is refused, or null when the hook lets it through; the hook always exits 0. */
+/** The reason a call is refused, or null when the hook lets it through; the hook exits 0 either way. */
 const refusal = (r) => {
   assert.equal(r.status, 0, r.stderr);
   if (r.stdout === '') return null;
@@ -34,11 +34,13 @@ const refusal = (r) => {
 };
 const bash = (cwd, command) => refusal(run(cwd, 'Bash', { command }));
 const ps = (cwd, command) => refusal(run(cwd, 'PowerShell', { command }));
+/** The same answer without a process of its own, for the long tables. */
+const ask = (cwd, command, { tool = 'Bash', agent } = {}) => guard({ cwd, tool_name: tool, tool_input: { command }, ...(agent && { agent_type: agent }) });
 
 /** A Slipway repository on main, with a plan naming a branch the lane.branch pattern does not match. */
-function slipwayRepo(t) {
+function slipwayRepo(t, forge = 'github') {
   const repo = tempRepo(t);
-  assert.equal(slipway(repo, ['init', '--check', 'x']).code, 0);
+  assert.equal(slipway(repo, ['init', '--check', 'x', '--forge', forge]).code, 0);
   writeFileSync(path.join(repo, 'docs/plan/D2.md'), '# D2. Thread\n\n- Status: in progress\n- Branch: `claude/thread-abc`\n');
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'adopt Slipway');
@@ -51,6 +53,26 @@ test('hooks.json runs the guard in exec form for Bash, PowerShell, Edit and Writ
   assert.equal(hook.type, 'command');
   assert.equal(hook.command, 'node');
   assert.deepEqual(hook.args, ['${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs']);
+});
+
+test('hooks.json blocks when the guard fails, after ten seconds at most', () => {
+  assert.equal(hook.onFailure, 'block');
+  assert.equal(hook.timeout, 10);
+  // One handler, with no filter: the read-only agents' limits need every shell call.
+  assert.equal(entry.hooks.length, 1);
+  assert.equal(hook.if, undefined);
+});
+
+test('guard exits non-zero on its own error inside a Slipway repository', (t) => {
+  const repo = slipwayRepo(t);
+  // A folder where a plan should be: reading the plans to know a lane branch fails.
+  mkdirSync(path.join(repo, 'docs/plan/D9.md'));
+  const r = run(repo, 'Bash', { command: 'git push -f origin feature/x' });
+  assert.ok(r.status !== 0 && r.status !== null, `status ${r.status}`);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /Slipway's guard failed, so this call is blocked/);
+  // What needs no plan is still answered.
+  assert.equal(bash(repo, 'git status'), null);
 });
 
 test('guard refuses a force-push of a lane branch', (t) => {
@@ -109,7 +131,6 @@ test('guard lets a force-push of a branch that is not a lane\'s through', (t) =>
   assert.equal(bash(repo, 'git push --force'), null);
   git(repo, 'branch', 'lane/D1');
   assert.equal(bash(repo, "git push origin '+refs/heads/feature/*:refs/heads/feature/*'"), null);
-  assert.equal(bash(repo, 'git push --all origin'), null);
   assert.equal(bash(repo, 'git switch lane/D1 && git switch feature/y && git push -f'), null);
 });
 
@@ -128,7 +149,6 @@ test('guard refuses a git commit on the default branch', (t) => {
     assert.match(reason, /Commit on the lane's branch instead/, command);
   }
   assert.equal(bash(repo, 'git status'), null);
-  assert.equal(bash(repo, 'git merge --ff-only origin/main'), null);
   // A switch or checkout earlier in the command moves the branch the commit lands on, as scope and plan start.
   for (const command of [
     'git switch -c claude/x --no-track main && git commit -m x',
@@ -195,11 +215,12 @@ test('guard reads PowerShell commands as it reads Bash ones', (t) => {
   assert.deepEqual(splitCommand('git -C "C:\\work\\repo" commit', 'Bash'), [['git', '-C', 'C:\\work\\repo', 'commit']]);
   assert.deepEqual(splitCommand("git commit -m 'a; b' && git push `\n -f", 'PowerShell'), [['git', 'commit', '-m', 'a; b'], ['git', 'push', '-f']]);
   assert.deepEqual(splitCommand('git commit -m "a \\"b\\"" # git push -f', 'Bash'), [['git', 'commit', '-m', 'a "b"']]);
-  assert.deepEqual(readPush(['-f', 'origin']), { force: true, all: false, refspecs: [] });
-  assert.deepEqual(readPush(['--mirror', 'origin']), { force: true, all: true, refspecs: [] });
+  const none = { force: false, all: false, tags: false, del: false, dryRun: false, refspecs: [] };
+  assert.deepEqual(readPush(['-f', 'origin']), { ...none, force: true });
+  assert.deepEqual(readPush(['--mirror', 'origin']), { ...none, force: true, all: true });
+  assert.deepEqual(readPush(['-uo', 'fd', 'origin']), none, "-o's value is no flag");
   assert.deepEqual(readPush(['origin', '+a:refs/heads/b', 'HEAD']), {
-    force: false,
-    all: false,
+    ...none,
     refspecs: [
       { src: 'a', dst: 'refs/heads/b', plus: true },
       { src: 'HEAD', dst: null, plus: false },
@@ -227,4 +248,258 @@ test('guard prints nothing outside a Slipway repository', (t) => {
   assert.equal(r.stdout, '');
   r = run(repo, 'Read', { file_path: path.join(repo, 'docs/rules/general.md') });
   assert.equal(r.stdout, '');
+});
+
+test('guard refuses a cherry-pick, revert, am, merge or pull that can commit on the default branch', (t) => {
+  const repo = slipwayRepo(t);
+  git(repo, 'branch', 'lane/D1');
+  assert.match(bash(repo, 'git merge lane/D1') ?? '', /refuses this merge: .* default branch main.*git merge --ff-only goes through/);
+  assert.match(ps(repo, 'git pull') ?? '', /refuses this pull: .* default branch main/);
+  for (const command of [
+    'git cherry-pick abc123',
+    'git cherry-pick -x abc123',
+    'git cherry-pick --continue',
+    'git cherry-pick --skip',
+    'git revert --no-edit HEAD',
+    'git am 0001-x.patch',
+    'git am < 0001-x.patch',
+    'git merge',
+    'git merge --no-ff lane/D1',
+    'git merge --ff-only --no-ff lane/D1',
+    'git merge --continue',
+    'git merge -m "--ff-only" lane/D1',
+    'git pull origin main',
+    'git pull --rebase',
+    'git pull --no-commit',
+    'git -c pull.ff=only pull',
+    'git fetch origin && git merge origin/main',
+    'if git fetch; then git merge origin/main; fi',
+    'timeout 60 git pull',
+    'GIT_EDITOR=true git revert HEAD',
+    'git switch lane/D1; git switch main; git merge lane/D1',
+    `git --git-dir="${repo}/.git" merge lane/D1`,
+  ]) {
+    assert.match(ask(repo, command) ?? '', /default branch main/, command);
+  }
+  // From outside, by --git-dir or GIT_DIR.
+  const outside = path.dirname(repo);
+  for (const command of [`git --git-dir="${repo}/.git" --work-tree="${repo}" revert HEAD`, `GIT_DIR="${repo}/.git" git revert HEAD`]) {
+    assert.match(ask(outside, command) ?? '', /default branch main/, command);
+  }
+  // On any other branch each goes through.
+  git(repo, 'checkout', '-q', 'lane/D1');
+  for (const command of ['git merge origin/main', 'git cherry-pick abc123', 'git revert HEAD', 'git pull', 'git am x.patch']) assert.equal(ask(repo, command), null, command);
+  assert.match(ask(repo, `git worktree add ../main-tree main; git switch main && git cherry-pick lane/D1`) ?? '', /default branch main/);
+});
+
+test('guard lets a fast-forward and an --abort through on the default branch', (t) => {
+  const repo = slipwayRepo(t);
+  assert.equal(bash(repo, 'git merge --ff-only origin/main'), null);
+  for (const command of [
+    'git pull --ff-only',
+    'git pull --ff-only origin main',
+    'git merge --no-ff --ff-only origin/main',
+    'git merge --abort',
+    'git merge --quit',
+    'git cherry-pick --abort',
+    'git cherry-pick --quit',
+    'git revert --abort',
+    'git am --abort',
+    'git am --show-current-patch=diff',
+    // None of these creates a commit, and the commit after them is refused.
+    'git cherry-pick -n abc123',
+    'git cherry-pick -xn abc123',
+    'git revert --no-commit HEAD',
+    'git merge --squash lane/D1',
+    'git merge-base main lane/D1',
+    'git merge-tree main lane/D1',
+    'git log --merges',
+    'git switch -c lane/D1 && git merge origin/main',
+  ]) {
+    assert.equal(ask(repo, command), null, command);
+  }
+  assert.match(ask(repo, 'git merge --squash lane/D1 && git commit -m x') ?? '', /refuses this commit/);
+});
+
+test('guard refuses a push to the default branch', (t) => {
+  const repo = slipwayRepo(t);
+  for (const b of ['lane/D1', 'main-fix', 'feature/main']) git(repo, 'branch', b);
+  const refused = [
+    'git push origin main',
+    'git push origin main:main',
+    'git push origin lane/D1:main',
+    'git push origin HEAD:main',
+    'git push origin HEAD:refs/heads/main',
+    'git push origin heads/main',
+    'git push origin +feature/x:main',
+    'git push -f origin main',
+    'git push -u origin main',
+    'git push -o ci.skip origin lane/D1 main',
+    'git push origin :main',
+    'git push origin --delete main',
+    'git push -d origin main',
+    'git push --all',
+    'git push --all origin',
+    'git push --branches origin',
+    'git push origin :',
+    "git push origin 'refs/heads/*:refs/heads/*'",
+    "git push origin 'refs/heads/*'",
+    'git push https://example.invalid/r.git lane/D1:main',
+    'git -c push.default=current -C . push origin main',
+    'git add -A && git push origin main 2>&1 | tail -5',
+    'cat > note.txt <<EOF\nhello\nEOF\ngit push origin main',
+    'echo $((1<<2))\ngit push origin main',
+  ];
+  const onlyThere = ['git push', 'git push origin', 'git push -u origin HEAD', 'git push origin @', 'git push --follow-tags', 'git push && git status'];
+  assert.match(bash(repo, 'git push origin lane/D1:main') ?? '', /reaches the default branch main.*git push origin <lane branch>/);
+  assert.match(ps(repo, 'git push origin "HEAD:main"') ?? '', /reaches the default branch main/);
+  for (const command of [...refused, ...onlyThere, 'git push --mirror']) assert.match(ask(repo, command) ?? '', /reaches the default branch main|never force-pushed/, command);
+  git(repo, 'checkout', '-q', 'lane/D1');
+  for (const command of refused) assert.match(ask(repo, command) ?? '', /reaches the default branch main/, command);
+  for (const command of [
+    ...onlyThere,
+    'git push origin lane/D1',
+    'git push origin main:lane/D1',
+    'git push origin main-fix',
+    'git push origin feature/main',
+    'git push origin HEAD:refs/heads/main-fix',
+    'git push origin --delete lane/D1',
+    'git push origin :lane/D1',
+    "git push origin 'refs/heads/lane/*:refs/heads/lane/*'",
+    'git push --dry-run origin main',
+    'git push -n origin main',
+    'git log origin/main..main',
+    'git commit -m "git push origin main"',
+    "cat > /tmp/note.txt <<'EOF'\nNever run\ngit push origin main\nEOF",
+    'git switch - && git push',
+  ]) {
+    assert.equal(ask(repo, command), null, command);
+  }
+  assert.equal(ask(repo, "$note = @'\nit's never\ngit push origin main\n'@\nWrite-Output $note", { tool: 'PowerShell' }), null);
+  // A tag goes through from anywhere, one that shares the default branch's name included.
+  for (const branch of ['lane/D1', 'main']) {
+    git(repo, 'checkout', '-q', branch);
+    for (const command of ['git push origin v0.6.0', 'git push --tags', 'git push origin --tags', 'git push origin tag v0.6.0', 'git push origin refs/tags/main']) {
+      assert.equal(ask(repo, command), null, `${command} on ${branch}`);
+    }
+  }
+  assert.equal(ask(repo, 'git switch lane/D1 && git push'), null);
+  // A lane branch whose upstream is the default branch, with push.default=upstream: a bare push reaches it.
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  git(repo, 'clone', '-q', '--bare', repo, origin);
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'fetch', '-q', 'origin');
+  git(repo, 'checkout', '-q', '-b', 'lane/D7', '--track', 'origin/main');
+  assert.equal(ask(repo, 'git push'), null, 'push.default=simple: git refuses it itself');
+  git(repo, 'config', 'push.default', 'upstream');
+  assert.match(ask(repo, 'git push') ?? '', /reaches the default branch main/);
+  git(repo, 'config', 'push.default', 'matching');
+  assert.match(ask(repo, 'git push') ?? '', /reaches the default branch main/);
+});
+
+test("guard lets the ship's local merge and push through under forge none", (t) => {
+  const repo = slipwayRepo(t, 'none');
+  git(repo, 'branch', 'lane/D1');
+  assert.equal(bash(repo, 'git merge --no-ff lane/D1'), null);
+  for (const command of [
+    'git merge --no-ff -m "Merge branch lane/D1" lane/D1',
+    'git merge --no-ff claude/thread-abc',
+    'git merge --no-ff lane/D1 && git push origin main',
+    'git push',
+    'git push origin HEAD',
+    'git push origin main:main',
+  ]) {
+    assert.equal(ask(repo, command), null, command);
+  }
+  for (const command of ['git merge lane/D1', 'git merge --no-ff feature/x', 'git merge --no-ff lane/D1 feature/x', 'git pull', 'git cherry-pick lane/D1', 'git commit -m x']) {
+    assert.match(ask(repo, command) ?? '', /default branch main/, command);
+  }
+  for (const command of ['git push origin lane/D1:main', 'git push -f origin main', 'git push origin +main', 'git push origin --delete main', 'git push origin :main']) {
+    assert.match(ask(repo, command) ?? '', /reaches the default branch main/, command);
+  }
+  // With a forge, the forge merges.
+  const forge = slipwayRepo(t);
+  assert.match(ask(forge, 'git merge --no-ff lane/D1') ?? '', /default branch main/);
+});
+
+const REVIEWERS = ['slipway:code-reviewer', 'slipway:adr-reviewer', 'slipway:security-reviewer'];
+const GATE = 'slipway:gate-runner';
+
+test('guard holds each read-only agent to its commands', (t) => {
+  const repo = slipwayRepo(t);
+  git(repo, 'checkout', '-q', '-b', 'lane/D1');
+  // Through the hook itself, with the agent's type in its input.
+  assert.equal(refusal(run(repo, 'Bash', { command: 'git show HEAD' }, undefined, REVIEWERS[0])), null);
+  const reason = refusal(run(repo, 'Bash', { command: 'git commit -m x' }, undefined, REVIEWERS[0]));
+  assert.match(reason ?? '', /slipway:code-reviewer runs only its listed commands.*Allowed: git show, git diff, git log and git status/);
+  assert.match(refusal(run(repo, 'Bash', { command: 'npm test' }, undefined, GATE)) ?? '', /Allowed: slipway run <name> and git status/);
+  const reads = [
+    'git show --stat --format=%B abc123',
+    'git show HEAD~1:scripts/guard.mjs',
+    'git diff abc123..HEAD -- scripts',
+    "git diff 'HEAD^{tree}' HEAD@{1}",
+    'git --no-pager log --oneline -5',
+    `git -C "${repo}" diff --output-indicator-new=x`,
+    'git log -S"a > b" --grep="x; rm y"',
+    'git show abc123 && git diff HEAD',
+  ];
+  const escapes = [
+    'git commit -m x',
+    'git checkout -- .',
+    'git -c diff.external=evil diff',
+    'GIT_EXTERNAL_DIFF=evil git diff',
+    'git show --output=x HEAD',
+    'git diff --outp x',
+    'git show --outpu{t=x,t=y}',
+    'git show | tee x',
+    'git show; rm -rf .',
+    'git show & rm x',
+    'git show\nrm x',
+    'git show "$(rm x)"',
+    'git show `rm x`',
+    'git show <(rm x)',
+    'git show ${ rm x; }',
+    "git show $'\\'' ; rm x #'",
+    'bash -c "git show"',
+    'env git show',
+    '/tmp/git show',
+    'cd /tmp && git show',
+    'rm x # git show',
+    'sed -i s/a/b/ README.md',
+    'git',
+    'node -e 1',
+  ];
+  for (const agent of REVIEWERS) {
+    for (const command of [...reads, 'git status']) assert.equal(ask(repo, command, { agent }), null, `${agent}: ${command}`);
+    for (const command of [...escapes, 'slipway run check']) assert.match(ask(repo, command, { agent }) ?? '', /runs only its listed commands|writes no file/, `${agent}: ${command}`);
+  }
+  for (const command of ['slipway run gate', 'slipway run step-check --base main', 'SLIPWAY_LOCK_TIMEOUT=60 slipway run gate', 'git status --short']) {
+    assert.equal(ask(repo, command, { agent: GATE }), null, command);
+  }
+  for (const command of [...escapes, 'git show HEAD', 'slipway ledger set D1 shipped', 'slipway run', 'PATH=. slipway run gate', 'slipway run gate | tail -5', 'slipway run gate; slipway digest']) {
+    assert.match(ask(repo, command, { agent: GATE }) ?? '', /runs only its listed commands|writes no file/, command);
+  }
+  assert.match(ask(repo, 'git show <# x #> ; Remove-Item x', { tool: 'PowerShell', agent: REVIEWERS[0] }) ?? '', /listed commands/);
+  assert.equal(ask(repo, "$env:SLIPWAY_LOCK_TIMEOUT='60'; slipway run gate", { tool: 'PowerShell', agent: GATE }), null);
+  // The limit is these four agents': the builder, another plugin's reviewer and the main session keep their commands.
+  for (const agent of ['slipway:step-builder', 'other:code-reviewer', 'code-reviewer', 'toString', undefined]) assert.equal(ask(repo, 'npm test > out.txt', { agent }), null, String(agent));
+  // Outside a Slipway repository, nothing.
+  const other = path.join(path.dirname(repo), 'other');
+  mkdirSync(other);
+  assert.equal(ask(other, 'npm test', { agent: REVIEWERS[0] }), null);
+});
+
+test("guard refuses a read-only agent's redirection to a file", (t) => {
+  const repo = slipwayRepo(t);
+  const [agent] = REVIEWERS;
+  for (const command of ['git show > out.txt', 'git diff >> out.txt', 'git log 2> err.txt', 'git show >| out.txt', 'git show >& out.txt', 'git show &> out.txt', '> out.txt git show', 'git show 2>&1 >out.txt', 'git show <> out.txt']) {
+    assert.match(ask(repo, command, { agent }) ?? '', /writes to \S+, and slipway:code-reviewer writes no file/, command);
+  }
+  assert.match(ask(repo, 'slipway run gate > gate.log 2>&1', { agent: GATE }) ?? '', /writes to gate\.log/);
+  for (const command of ['git show 2>&1', 'git diff 2>/dev/null', 'git log >&2']) assert.equal(ask(repo, command, { agent }), null, command);
+  for (const command of ['git show > out.txt', 'git show *> out.txt', 'git show 2>> out.txt']) {
+    assert.match(ask(repo, command, { tool: 'PowerShell', agent }) ?? '', /writes to out\.txt/, command);
+  }
+  for (const command of ['git show 2>&1', 'git show *>&1', 'git show 2> $null']) assert.equal(ask(repo, command, { tool: 'PowerShell', agent }), null, command);
+  assert.deepEqual(readCommand('git commit -F msg.txt > out.txt 2>&1'), { commands: [['git', 'commit', '-F', 'msg.txt']], writes: ['out.txt'], expands: false });
 });

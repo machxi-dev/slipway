@@ -29,11 +29,12 @@ test('§13.1 lists these templates', () => {
   ]);
 });
 
-test('the settings fragment is what `claude plugin marketplace add` and `install --scope project` write', () => {
+test('the settings fragment is what `claude plugin marketplace add` and `install --scope project` write, and the digests\' deny rule', () => {
   // Recorded from Claude Code 2.1.332 on 2026-11-27 in an empty repository.
   assert.deepEqual(JSON.parse(template('settings-fragment.json')), {
     extraKnownMarketplaces: { slipway: { source: { source: 'github', repo: 'machxi-dev/slipway' } } },
     enabledPlugins: { 'slipway@slipway': true },
+    permissions: { deny: ['Edit(/{{digests}}/**)'] },
   });
 });
 

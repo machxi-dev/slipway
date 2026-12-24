@@ -1,6 +1,6 @@
 # 0004. The guard fails closed, and holds the read-only agents to their commands
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-24
 - Supersedes: [0003](0003-hooks-enforce-the-process-s-never-rules.md)
 
@@ -15,11 +15,11 @@ The review also ran the guard against ordinary commands that break the same rule
 - **The guard fails closed.** Its handler sets `onFailure: "block"` and a timeout of ten seconds. A guard that cannot start, crashes or hangs blocks the call with a visible error. Outside a Slipway repository, and where the config cannot be read, the script itself still prints nothing and exits 0; an error after it knows the repository is Slipway's exits non-zero.
 - **That reaches every repository where the plugin is enabled.** With `node` missing, nothing can tell a Slipway repository from another, so the call is blocked in both. The operator accepted this on 2026-12-24.
 - **It refuses the plain commands that break a rule it already holds**, from the Bash and PowerShell tools:
-  - on the default branch, a `cherry-pick`, `revert`, `am`, `merge` or `pull` that can create a commit. One with `--ff-only` goes through, and so does one that only ends an operation, such as `--abort`;
-  - a `push` whose destination is the default branch, from any checkout.
+  - on the default branch, a `cherry-pick`, `revert`, `am`, `merge` or `pull` that can create a commit. One with `--ff-only` goes through, and so does one that only ends an operation, such as `--abort`. Amended 2026-12-24 (D8.2): so does one that creates no commit, as `cherry-pick --no-commit` or `merge --squash`, since the commit after it is refused;
+  - a `push` whose destination is the default branch, from any checkout. Amended 2026-12-24 (D8.2): `--all`, `--mirror`, a wildcard, a deletion, and a push with no refspec that reaches it are such pushes; a tag and a `--dry-run` are not.
   Under `forge: none` the ship's own local merge, `git merge --no-ff` of a lane branch, and its push of the default branch go through.
-- **It holds the read-only agents to their commands**, by the hook input's `agent_type`. `slipway:code-reviewer`, `slipway:adr-reviewer` and `slipway:security-reviewer` run `git show`, `git diff`, `git log` and `git status`, and nothing else. `slipway:gate-runner` runs `slipway run <name>` and `git status`, and nothing else. A redirection to a file is refused for all four.
-- **`init` writes a deny rule for the digests**, `Edit(/<digests>/**)`, in the settings fragment. Claude Code applies it to Edit and Write, and to the redirections and file commands it can read in a shell command. `slipway digest` still writes the files, since it is a process of its own. The guard keeps its own check, so a repository set up earlier stays covered.
+- **It holds the read-only agents to their commands**, by the hook input's `agent_type`. `slipway:code-reviewer`, `slipway:adr-reviewer` and `slipway:security-reviewer` run `git show`, `git diff`, `git log` and `git status`, and nothing else. `slipway:gate-runner` runs `slipway run <name>` and `git status`, and nothing else. A redirection to a file is refused for all four. Amended 2026-12-24 (D8.2): so are a command substitution, a git option that writes a file (`--output`) and one that sets configuration (`-c`), which would each pass under a listed command's name; the null device is not a file.
+- **`init` writes a deny rule for the digests**, `Edit(/<digests>/**)`, in the settings fragment. Claude Code applies it to Edit and Write, and to the redirections and file commands it can read in a shell command. `slipway digest` still writes the files, since it is a process of its own. Amended 2026-12-24 (D8.2): not in Claude Code's sandbox, which applies an `Edit` deny rule to every sandboxed command; a repository that turns the sandbox on lists `slipway digest *` in `sandbox.excludedCommands`. `init` writes no rule, and says so, where the digests' folder also holds the records, the plans or the specs. The guard keeps its own check, so a repository set up earlier stays covered.
 - **One handler, with no `if` filter.** The agents' limits need the guard to see each shell call.
 
 What stands as written in 0003: the hook refuses and never asks; no config key turns it off; it refuses a force-push of a lane branch, a commit on the default branch and an Edit or Write to a digest; and it changes nothing of Claude Code's own.

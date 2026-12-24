@@ -279,6 +279,16 @@ test('no skill or agent sends Claude to a skill it cannot load (D8)', () => {
   }
 });
 
+test('the read-only agents have no tool that writes, and say the hook holds them to their commands (D8)', () => {
+  for (const f of ['code-reviewer', 'adr-reviewer', 'security-reviewer', 'gate-runner']) {
+    const text = read(`agents/${f}.md`);
+    const fm = frontmatter(text);
+    for (const tool of ['Write', 'Edit', 'NotebookEdit', 'PowerShell']) assert.ok(!fm.tools.split(/,\s*/).includes(tool), `agents/${f}.md has the ${tool} tool`);
+    assert.equal(fm.disallowedTools, undefined, `agents/${f}.md: tools already leaves out what it must not have`);
+    assert.match(text, /[Tt]he plugin's hook refuses any/, `agents/${f}.md`);
+  }
+});
+
 test('the gate runner omits CLAUDE.md (D8)', () => {
   assert.equal(frontmatter(read('agents/gate-runner.md')).omitClaudeMd, 'true');
 });

@@ -50,6 +50,15 @@ export function claudeVersionWarning(pluginRoot, installed) {
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
 const posix = (p) => p.split(path.sep).join('/');
+/** A configured docs folder as a permission rule writes it: forward slashes, no `./` before it and no `/` after. */
+const folder = (p) => path.posix.normalize(p.replaceAll('\\', '/')).replace(/\/+$/, '');
+
+/** True when the digests' folder is inside the repository and holds no other docs folder, so a rule may deny all of it. */
+function ownFolder(docs) {
+  const digests = folder(docs.digests);
+  if (digests === '.' || digests === '..' || digests.startsWith('../') || path.posix.isAbsolute(digests) || /^[a-z]:/i.test(digests)) return false;
+  return ![docs.records, docs.plans, docs.specs].some((p) => p !== null && folder(p).startsWith(`${digests}/`));
+}
 
 /**
  * Initialise the repository at `root`. `options` come from the command line:
@@ -226,9 +235,17 @@ export function init(root, pluginRoot, options = {}, { installedClaude = claudeV
     else writeNew(path.join(specs, '.gitkeep'), '');
   }
 
-  // .claude/settings.json gains the marketplace and the plugin, keeping everything else (§13.4).
-  const fragment = JSON.parse(template('settings-fragment.json'));
+  // .claude/settings.json gains the marketplace, the plugin and the digests' deny rule, keeping everything else (§13.4).
+  const { permissions, ...fragment } = JSON.parse(render(template('settings-fragment.json'), { digests: folder(docs.digests) }));
   let changed = false;
+  if (ownFolder(docs)) {
+    for (const rule of permissions.deny) {
+      if (settings.permissions?.deny?.includes(rule)) continue;
+      settings.permissions ??= {};
+      (settings.permissions.deny ??= []).push(rule);
+      changed = true;
+    }
+  } else warnings.push(`${docs.digests} is not a folder of the digests' own inside the repository, so ${rel(settingsFile)} gains no deny rule for it; the plugin's hook still refuses an edit of a digest`);
   for (const [key, entries] of Object.entries(fragment)) {
     settings[key] ??= {};
     for (const [name, value] of Object.entries(entries)) {
@@ -277,9 +294,11 @@ function readSettings(file, name) {
     throw new Error(`${name} is not valid JSON (${err.message}); fix it and run init again`);
   }
   if (!isObject(settings)) throw new Error(`${name} must hold one JSON object`);
-  for (const key of ['extraKnownMarketplaces', 'enabledPlugins']) {
+  for (const key of ['extraKnownMarketplaces', 'enabledPlugins', 'permissions']) {
     if (settings[key] !== undefined && !isObject(settings[key])) throw new Error(`${name}: ${key} must be an object`);
   }
+  const deny = settings.permissions?.deny;
+  if (deny !== undefined && !Array.isArray(deny)) throw new Error(`${name}: permissions.deny must be a list`);
   return settings;
 }
 
