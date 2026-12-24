@@ -79,7 +79,7 @@ CI is a per-lane setting: each plan's header carries `- CI: on | at-ship | off`,
 
 ### `release`
 
-For a repository that is itself a published artefact. With `release` set, a ship bumps a semver version and tags it, instead of tagging `<tagPrefix>-D<n>`; the bump renames a root `CHANGELOG.md`'s `## Unreleased` heading to the version and date (Keep a Changelog's `## [Unreleased]` to `## [<version>] - <date>`), and refuses a changelog without one. Under `forge: github` the ship also publishes a GitHub Release, its notes the version's changelog section, which `slipway release notes` writes. `null` or absent turns it off.
+For a repository that is itself a published artefact. With `release` set, a ship bumps a semver version and tags it, instead of tagging `<tagPrefix>-D<n>`; the bump renames a root `CHANGELOG.md`'s `## Unreleased` heading to the version and date (Keep a Changelog's `## [Unreleased]` to `## [<version>] - <date>`), and refuses a changelog without one. Under `forge: github` the ship also publishes a GitHub Release, its notes the version's changelog section, which `slipway release notes` writes. A repository that is a Claude Code plugin, with the released version in a `.claude-plugin/plugin.json` at its root, also gets the tag `<plugin name>--v<version>` on the same commit, the name Claude Code resolves a plugin dependency's version range against; a tag ruleset must cover it too. `null` or absent turns `release` off.
 
 | Key | Default | What it is |
 | --- | --- | --- |

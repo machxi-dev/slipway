@@ -19,8 +19,7 @@
   "release": {
     "tag": "v{version}",
     "title": "Slipway v{version}",
-    "versionFile": ".claude-plugin/plugin.json",
-    "also": [".claude-plugin/marketplace.json"]
+    "versionFile": ".claude-plugin/plugin.json"
   },
   "areas": {
     "skills": { "paths": ["skills/**"] },

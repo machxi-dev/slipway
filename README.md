@@ -47,6 +47,8 @@ Then, in Claude Code, run `/slipway:init`.
 
 Every other clone of that repository runs the second command once. The committed settings turn the plugin on but do not download it.
 
+Each release is tagged `v<version>`, which you can pin as the marketplace's `ref`. From 0.6.0 the same commit is also tagged `slipway--v<version>`, the name Claude Code looks up when another plugin depends on a version range of Slipway.
+
 ## Developing Slipway
 
 ```sh

@@ -1,6 +1,6 @@
 # Ledger
 
-Tags: `v{version}`, the version in `.claude-plugin/plugin.json`, bumped by `/slipway:ship`.
+Tags: `v{version}` and, on the same commit, `slipway--v{version}`, the version in `.claude-plugin/plugin.json`, bumped by `/slipway:ship`.
 
 The open lanes are the `in progress` rows.
 

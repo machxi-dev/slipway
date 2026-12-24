@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` and the marketplace entry is what consumers pin.
+All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
 ## Unreleased
+
+### Added
+
+- `slipway tag`, and so `/slipway:ship`, tags a plugin repository's release a second time on the same commit, `<plugin name>--v<version>`, the name Claude Code resolves a plugin dependency's version range against. It applies where there is a `release` block and a `.claude-plugin/plugin.json` holding the released version; both names are checked, here and on origin, before either is made, and the command prints one line per tag, the release tag first. The `release.tag` tag and its GitHub Release stay as they are. A tag ruleset on the forge must cover the new name too (§4.5 step 8, §13.3).
 
 ### Changed
 
@@ -12,6 +16,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 - The guard also refuses a push that reaches the default branch, in any form, from any checkout, and, on the default branch, a `cherry-pick`, `revert`, `am`, `merge` or `pull` that can create a commit; `--ff-only` from the default branch as a remote has it and `--abort` go through, and so do the ship's local merge and push under `forge: none`. The three reviewers can run only `git show`, `git diff`, `git log` and `git status`, and the gate runner only `slipway run <name>` and `git status`, none of them with a redirection to a file or text the shell fills in (record 0004, §14).
 - `slipway init` adds `Edit(/<digests>/**)` to `permissions.deny` in `.claude/settings.json`. A repository set up earlier gains it by running `init` again, or stays covered by the guard for Edit and Write. With Claude Code's sandbox on, list `slipway digest *` in `sandbox.excludedCommands` (§14).
 - The gate runner starts without the `CLAUDE.md` files (`omitClaudeMd: true`), since its prompt holds all it needs (§6).
+- Slipway's version is in `.claude-plugin/plugin.json` alone; its marketplace entry no longer repeats it (§13.3).
 
 ### Fixed
 

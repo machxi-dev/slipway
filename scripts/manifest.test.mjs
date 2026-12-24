@@ -1,4 +1,4 @@
-// The plugin manifest and the marketplace entry carry one version (§13.3).
+// The plugin manifest and the marketplace entry; the version is the manifest's alone (§13.3).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ test('the marketplace entry points at the repository root', () => {
   assert.equal(market.plugins[0].source, './');
 });
 
-test('plugin.json and the marketplace entry carry the same version', () => {
+test('the marketplace entry carries no version', () => {
   assert.match(plugin.version, /^\d+\.\d+\.\d+$/);
-  assert.equal(market.plugins[0].version, plugin.version);
+  assert.ok(!('version' in market.plugins[0]), 'Claude Code reads plugin.json first, so a second version can only drift from it');
 });

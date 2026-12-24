@@ -8,6 +8,7 @@ import { RELEASE_PARTS } from './plan.mjs';
 import { today } from './records.mjs';
 
 export const CHANGELOG = 'CHANGELOG.md';
+const PLUGIN_MANIFEST = '.claude-plugin/plugin.json';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
 const git = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -120,16 +121,43 @@ export function tagName(root, config, n) {
 }
 
 /**
+ * The second tag of a release in a plugin repository: `<plugin name>--v<version>`, the name Claude Code resolves a
+ * plugin dependency's version range against. Claude Code reads the version in plugin.json at the tagged commit, so
+ * a plugin.json that holds another version, or none, gets no tag. Returns { name } or { skipped: <why> }, or {}
+ * where there is no release block or no plugin.json.
+ */
+function pluginTag(root, config) {
+  const file = path.join(root, PLUGIN_MANIFEST);
+  if (!config.release || !existsSync(file)) return {};
+  const plugin = JSON.parse(readFileSync(file, 'utf8'));
+  if (!plugin.name) throw usage(`${PLUGIN_MANIFEST} holds no name`);
+  const version = currentVersion(root, config);
+  const name = `${plugin.name}--v${version}`;
+  if (plugin.version === version) return { name };
+  return { skipped: `no ${name}: ${PLUGIN_MANIFEST} holds ${plugin.version ? `version ${plugin.version}` : 'no version'}` };
+}
+
+/**
  * Tag the merge commit of a lane: the commit on the default branch whose second parent is the lane's head
  * (§14). `commit` overrides the search (a squash merge has no second parent). Never moves a tag.
+ * A plugin repository's release gets its second tag on the same commit; every name is checked before one is made.
+ * Returns { names, sha, skipped }, the release tag first.
  */
 export function tag(root, config, n, { head, commit, title = '', pr = '' } = {}) {
-  const name = tagName(root, config, n);
+  const plugin = pluginTag(root, config);
+  const names = [...new Set([tagName(root, config, n), plugin.name].filter(Boolean))];
+  const refs = names.map((name) => `refs/tags/${name}`);
   const origin = git(root, ['remote', 'get-url', 'origin']).status === 0;
-  if (git(root, ['rev-parse', '-q', '--verify', `refs/tags/${name}`]).status === 0) throw usage(`tag ${name} already exists; a tag is never moved`);
+  for (const name of names) {
+    if (git(root, ['rev-parse', '-q', '--verify', `refs/tags/${name}`]).status === 0) throw usage(`tag ${name} already exists; a tag is never moved`);
+  }
   if (origin) {
-    const remote = git(root, ['ls-remote', '--tags', 'origin', `refs/tags/${name}`]);
-    if (remote.stdout.trim()) throw usage(`tag ${name} already exists on origin; a tag is never moved`);
+    const remote = git(root, ['ls-remote', '--tags', 'origin', ...refs]);
+    if (remote.status !== 0) throw new Error(`git ls-remote --tags origin: ${remote.stderr.trim()}`);
+    const there = remote.stdout.split(/\r?\n/).map((l) => l.split('\t')[1]);
+    for (const name of names) {
+      if (there.includes(`refs/tags/${name}`)) throw usage(`tag ${name} already exists on origin; a tag is never moved`);
+    }
     git(root, ['fetch', '-q', 'origin', config.defaultBranch]);
   }
   let sha = commit;
@@ -148,14 +176,19 @@ export function tag(root, config, n, { head, commit, title = '', pr = '' } = {})
   try {
     const msg = path.join(dir, 'message');
     writeFileSync(msg, `D${n}. ${title}`.trim() + (pr ? `\n\n${pr}\n` : '\n'));
-    const t = git(root, ['tag', '-a', '--cleanup=verbatim', '-F', msg, name, sha]);
-    if (t.status !== 0) throw new Error(`git tag: ${t.stderr.trim()}`);
+    names.forEach((name, i) => {
+      const t = git(root, ['tag', '-a', '--cleanup=verbatim', '-F', msg, name, sha]);
+      if (t.status === 0) return;
+      // Nothing is pushed yet: the one this run just made goes, or it would stop the next run.
+      for (const made of names.slice(0, i)) git(root, ['tag', '-d', made]);
+      throw new Error(`git tag ${name}: ${t.stderr.trim()}`);
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
   if (origin) {
-    const p = git(root, ['push', 'origin', `refs/tags/${name}`]);
-    if (p.status !== 0) throw new Error(`git push origin ${name}: ${p.stderr.trim()}`);
+    const p = git(root, ['push', 'origin', ...refs]);
+    if (p.status !== 0) throw new Error(`git push origin ${refs.join(' ')}: ${p.stderr.trim()}`);
   }
-  return { name, sha };
+  return { names, sha, skipped: plugin.skipped };
 }

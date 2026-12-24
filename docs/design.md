@@ -181,7 +181,7 @@ The loop is defined in frontmatter and agent bodies, not described in prose for 
 5. The gate, under the lock, on that commit — `slipway run gate`, which the gate-runner runs in the foreground with the Bash tool's longest timeout; a run the tool cuts off is `BLOCKED: timed out`, and the operator runs the gate and gives the result — plus the other machine items of the definition of done. Red in what the lane reaches: fix forward, re-run. Red only outside the lane's reach: say so and ask. With `CI:` `on` or `at-ship`, wait for the run on the same head after the gate has ended; a red run is fixed forward the same way.
 6. One pull request comment: the commands, their counts and durations, the machine, the run's result or that the lane ran with `CI: off`.
 7. Mark the pull request ready and merge it with a merge commit through the forge adapter. Where the session's permission layer refuses, hand both commands to the operator and continue on "merged". With `forge: none`, leave the worktree first, since Claude Code refuses git on the main checkout from inside it, then merge locally with `--no-ff` and push; the merge names the lane, `slipway forge merge --branch <lane branch>`, since the main checkout is not on it.
-8. Tag the merge commit with a one-line annotation pointing at the pull request; the evidence lives in the comment, not the tag. The tag's name comes from the config: `<tagPrefix>-D<n>` by default, or, where a `release` block is set, the ship first bumps the version in `release.versionFile` (and each file under `release.also`) in step 4's commit — the plan header's `- Release: patch | minor | major` line says which part, asked at scope — and tags `release.tag` with it, `v0.2.0`. A repository that is a published artefact is versioned by semver, not by deliverable number, and the two are never both tags on one commit. Under `forge: github` a release tag also gets its GitHub Release, marked latest, its notes the version's changelog section, so the version has a page to link to; a `<tagPrefix>-D<n>` tag gets none. The bump in step 4 renames the changelog's `## Unreleased` heading to `## <version> — <date>`, and refuses a changelog without one; `slipway release notes` then writes that section to a file and prints the release's title, `release.title` with `{version}` and `{tag}` filled — the tag itself by default. The tag and the release are on the merge commit, never on the ship commit.
+8. Tag the merge commit with a one-line annotation pointing at the pull request; the evidence lives in the comment, not the tag. The tag's name comes from the config: `<tagPrefix>-D<n>` by default, or, where a `release` block is set, the ship first bumps the version in `release.versionFile` (and each file under `release.also`) in step 4's commit — the plan header's `- Release: patch | minor | major` line says which part, asked at scope — and tags `release.tag` with it, `v0.2.0`. A repository that is a published artefact is versioned by semver, not by deliverable number, and the two are never both tags on one commit. Where the repository is a Claude Code plugin, with a `.claude-plugin/plugin.json` at its root, a release gets a second tag on the same commit, annotated the same way: `<plugin name>--v<version>`, the name Claude Code resolves another plugin's version range against (§13.3). Both names are checked, here and on origin, before either is made. Under `forge: github` a release tag also gets its GitHub Release, marked latest, its notes the version's changelog section, so the version has a page to link to; a `<tagPrefix>-D<n>` tag and the plugin's second tag get none. The bump in step 4 renames the changelog's `## Unreleased` heading to `## <version> — <date>`, and refuses a changelog without one; `slipway release notes` then writes that section to a file and prints the release's title, `release.title` with `{version}` and `{tag}` filled — the tag itself by default. The tag and the release are on the merge commit, never on the ship commit.
 9. The session leaves the worktree it entered with `ExitWorktree`, keeping it; one that started there has nothing to exit. Then `slipway worktree remove D<n>`, run from the main checkout or the lane's worktree, brings the local default branch up to origin, with a fast-forward pull where a checkout has it and a fetch into it where none does, then deletes the branch and the worktree. On Windows the shell of a ship session that started in the worktree stays inside it and keeps its emptied folder; the command leaves that folder and names `slipway worktree clean D<n>`, with the `rmdir` that deletes it after it, and the ship ends by giving the operator `slipway worktree clean D<n>` to run from the main checkout once this session is closed. The operator runs it; the ship never does. If fewer than two `planned` rows remain, offer `/slipway:plan`, else `/slipway:scope`.
 
 ### 4.6 CI as a per-lane setting
@@ -270,7 +270,7 @@ Each was put with a recommendation and taken as recommended, unless noted.
 7. **Default of `build`.** All remaining steps; `--one` for a single.
 8. **Reviewers' model.** Opus, high effort.
 9. **Product-specific builder agents.** Folded into the conventions skills the builder reads; the plugin ships one `step-builder`.
-10. **Tags.** `<prefix>-D<n>` with a one-line message by default; a `release` block for a repository that is a published artefact, this one first.
+10. **Tags.** `<prefix>-D<n>` with a one-line message by default; a `release` block for a repository that is a published artefact, this one first; from v0.6 a plugin repository's release is also tagged `<plugin name>--v<version>`.
 11. **The plugin's own framework.** Plain Claude Code with the built-in `/ship` until the plugin can run itself (§9).
 12. **The ledger** (§4.7). Three files from the start; generated from plan headers at v0.2.
 
@@ -307,8 +307,7 @@ This repository's own config, the simplest consumer there is and the reference e
   "merge": "merge-commit",
   "release": {
     "tag": "v{version}",
-    "versionFile": ".claude-plugin/plugin.json",
-    "also": [".claude-plugin/marketplace.json"]
+    "versionFile": ".claude-plugin/plugin.json"
   },
   "areas": {
     "skills": { "paths": ["skills/**"] },
@@ -391,7 +390,7 @@ slipway/                             the repository; also its own marketplace
     plugin.json                      { "name": "slipway", "version": "0.1.0", "description": …,
                                        "engines": { "claude-code": ">=2.1.323" } }
     marketplace.json                 { "name": "slipway", "owner": { "name": "machxi-dev" },
-                                       "plugins": [ { "name": "slipway", "source": "./", "version": "0.1.0" } ] }
+                                       "plugins": [ { "name": "slipway", "source": "./" } ] }
   skills/{plan,scope,build,ship,adr,init}/SKILL.md
   skills/adr/writing-a-record.md     how a record is written, read by adr, scope and adr-author
   agents/{step-builder,code-reviewer,adr-reviewer,security-reviewer,adr-author,gate-runner}.md
@@ -413,6 +412,8 @@ slipway/                             the repository; also its own marketplace
 
 Facts that shaped it: `plugin.json`'s `name` namespaces every component (`/slipway:scope`). A marketplace entry's `source: "./"` points at the repository root, so one repository is plugin and marketplace at once. `engines.claude-code` exists from v2.1.323 as a declared minimum; enforcement is not documented, so `init` also checks `claude --version` itself. A `CLAUDE.md` at the plugin root is **not** loaded as context, so the one always-on sentence lives in the consuming repository's `CLAUDE.md`, written by `init`. `${CLAUDE_PLUGIN_ROOT}` is substituted inline in skill, agent and hook text but is **not** in the Bash or PowerShell tool's environment, which is why the runner is a `bin/` executable rather than a path the skill asks Claude to type. Claude Code (from v2.1.323) puts each enabled plugin's `bin/` on the PowerShell tool's `PATH` as well as the Bash tool's. Git Bash runs the extensionless `bin/slipway` by its shebang; PowerShell cannot, and finds `bin/slipway.cmd` through `PATHEXT` instead, which runs the same file with `node`. There is deliberately no `slipway.ps1`: PowerShell would pick it ahead of the `.cmd`, and a `.ps1` is refused when a Group Policy or `CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY` overrides the tool's `-ExecutionPolicy Bypass`, while a `.cmd` is not subject to execution policy. The `.cmd` is CRLF (`.gitattributes`), since cmd's `call :label` misreads LF-only files. Hooks in exec form (`"command": "node", "args": […]`) spawn without a shell and behave the same on Windows and Unix.
 
+The repository stays the plugin root, so an install copies `docs/`, `site/` and the tests too. Moving the plugin into a folder of its own would leave them out, but it changes the marketplace source every install points at, and would save disk space only: none of those files is loaded into a session.
+
 ### 13.2 Local development loop
 
 ```powershell
@@ -424,9 +425,10 @@ run from the repository, loads the plugin for one session without installing, fr
 
 ### 13.3 Publishing
 
-1. Tag the repository `v0.1.0`; set the same string in `plugin.json`'s `version` and the marketplace entry. The version string is what pins consumers: they stay on it until the author changes it. From the end of v0.1 the ship does this through the `release` block.
-2. Consumers' `git` credentials are what clone the marketplace; a public repository needs none. SSH is tried first for the `owner/repo` form and HTTPS otherwise.
-3. Releases are commits that bump `version` and the changelog; a consumer moves by `claude plugin update slipway@slipway`. Auto-update is **off by default** for a third-party marketplace, which is what a process plugin wants: a repository takes a new process version at a lane boundary, on purpose.
+1. The version is written once, in `plugin.json`. The marketplace entry carries none: Claude Code reads `plugin.json` first, so a second copy could only drift from it. The version string is what pins consumers: they stay on it until the author changes it. From the end of v0.1 the ship bumps it and tags the release, through the `release` block.
+2. A release has two annotated tags on its merge commit, both made by `slipway tag` (§4.5 step 8). `v<version>` has the GitHub Release, and is what a consumer pins the marketplace's `ref` to. `slipway--v<version>`, from v0.6 on, is the only form Claude Code looks up when another plugin's `dependencies` names a version range, as `claude plugin tag` makes it. A tag is never moved, so a forge ruleset that protects the release tags covers both patterns, `v*` and `slipway--v*`.
+3. Consumers' `git` credentials are what clone the marketplace; a public repository needs none. SSH is tried first for the `owner/repo` form and HTTPS otherwise.
+4. Releases are commits that bump `version` and the changelog; a consumer moves by `claude plugin update slipway@slipway`. Auto-update is **off by default** for a third-party marketplace, which is what a process plugin wants: a repository takes a new process version at a lane boundary, on purpose.
 
 ### 13.4 Consuming repository setup, what `init` does and what each clone does
 
@@ -519,7 +521,7 @@ It acts only where the checkout the call runs in has a `slipway.config.json` tha
 - A session that may not push to the default branch: the scoping commit rides as the lane branch's first commit and reaches the default branch with the pull request, which `scope` says, and which is safe only while no other lane is open.
 - Reading the last run before a step (`CI: on`): a run cancelled by a later push is superseded, not failed; a run still going is left to the next step; no run because the pull request conflicts means merging the default branch in first; a run that cannot be read is said in the commit body and caught at the ship.
 - A flake is the repository's step check's word, not the plugin's: what it calls one goes in `Flakes:` and is not a failure.
-- `ship`: a tag that already exists stops the ship (a tag is never moved, nothing is ever forced); with a forge the merge commit is fetched and its second parent checked against the lane's head before it is tagged; the annotation is written from a file, verbatim; the gate-runner runs the gate in the foreground with the Bash tool's longest timeout, a run the tool cuts off is `BLOCKED: timed out`, and the operator then runs `slipway run gate` themselves; the cut-off run's command may still hold the lock (its own process group on POSIX), and theirs waits for it.
+- `ship`: a tag that already exists, under either name of a plugin's release, here or on origin, stops the ship before one is made (a tag is never moved, nothing is ever forced); a `plugin.json` that does not hold the released version gets no plugin tag, and the command says so, since Claude Code reads the version at the tagged commit; where the second tag cannot be made, the first is deleted before anything is pushed; with a forge the merge commit is fetched and its second parent checked against the lane's head before it is tagged; the annotation is written from a file, verbatim; the gate-runner runs the gate in the foreground with the Bash tool's longest timeout, a run the tool cuts off is `BLOCKED: timed out`, and the operator then runs `slipway run gate` themselves; the cut-off run's command may still hold the lock (its own process group on POSIX), and theirs waits for it.
 
 ## Sources
 

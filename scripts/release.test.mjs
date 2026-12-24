@@ -5,6 +5,7 @@ import path from 'node:path';
 import { bumpVersion, readVersion } from './release.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
+// This repository's own config (§9).
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/config/slipway.json', import.meta.url), 'utf8'));
 
 test('versions are read from JSON, TOML-style lines or a plain file, and bumped by part', () => {
@@ -18,9 +19,10 @@ test('versions are read from JSON, TOML-style lines or a plain file, and bumped 
   assert.throws(() => bumpVersion('0.1.0', 'huge'), /patch, minor, major/);
 });
 
-test("`slipway release bump` moves the version in every file the release block names (this repository's own config)", (t) => {
+test('`slipway release bump` moves the version in every file the release block names', (t) => {
   const repo = tempRepo(t);
-  writeFileSync(path.join(repo, 'slipway.config.json'), JSON.stringify(FIXTURE));
+  const also = ['.claude-plugin/marketplace.json'];
+  writeFileSync(path.join(repo, 'slipway.config.json'), JSON.stringify({ ...FIXTURE, release: { ...FIXTURE.release, also } }));
   mkdirSync(path.join(repo, '.claude-plugin'));
   writeFileSync(path.join(repo, '.claude-plugin/plugin.json'), '{\n  "name": "slipway",\n  "version": "0.1.0"\n}\n');
   writeFileSync(path.join(repo, '.claude-plugin/marketplace.json'), '{ "plugins": [ { "name": "slipway", "version": "0.1.0" }, { "name": "other", "version": "0.1.0" } ] }\n');
@@ -42,7 +44,6 @@ function releaseRepo(t, { changelog = CHANGES } = {}) {
   writeFileSync(path.join(repo, 'slipway.config.json'), JSON.stringify(FIXTURE));
   mkdirSync(path.join(repo, '.claude-plugin'));
   writeFileSync(path.join(repo, '.claude-plugin/plugin.json'), '{ "version": "0.1.0" }\n');
-  writeFileSync(path.join(repo, '.claude-plugin/marketplace.json'), '{ "plugins": [ { "version": "0.1.0" } ] }\n');
   if (changelog !== null) writeFileSync(path.join(repo, 'CHANGELOG.md'), changelog);
   return repo;
 }
@@ -111,4 +112,85 @@ test('`slipway tag` tags the merge commit whose second parent is the lane head, 
   assert.equal(again.code, 2);
   assert.match(again.stderr, /already exists; a tag is never moved/);
   assert.match(slipway(repo, ['tag', 'D4', '--head', 'HEAD']).stderr, /no merge commit on main has HEAD as its second parent/);
+});
+
+/** A repository with a release block whose lane D3 is merged and pushed to a bare origin beside it. */
+function shippedRelease(t, { plugin, release = {} } = {}) {
+  const repo = tempRepo(t);
+  writeFileSync(path.join(repo, 'slipway.config.json'), JSON.stringify({ ...FIXTURE, release: { ...FIXTURE.release, versionFile: 'package.json', ...release } }));
+  writeFileSync(path.join(repo, 'package.json'), '{ "name": "shop", "version": "1.2.0" }\n');
+  if (plugin) {
+    mkdirSync(path.join(repo, '.claude-plugin'));
+    writeFileSync(path.join(repo, '.claude-plugin/plugin.json'), JSON.stringify(plugin));
+  }
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  git(repo, 'checkout', '-q', '-b', 'lane/D3');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'feat: D3.1');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'merge', '-q', '--no-ff', '-m', "Merge branch 'lane/D3'", 'lane/D3');
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  git(repo, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'push', '-q', 'origin', 'main');
+  return { repo, origin, merge: git(repo, 'rev-parse', 'HEAD'), run: () => slipway(repo, ['tag', 'D3', '--head', head, '--pr', 'https://x/pull/3', '--title', 'Refunds']) };
+}
+
+test('tag also makes <plugin>--v<version> on the same commit for a plugin repository', (t) => {
+  const { repo, origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version: '1.2.0' } });
+  const r = run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `v1.2.0 ${merge}\nshop-tools--v1.2.0 ${merge}\n`, 'the release tag comes first: it is the one a GitHub Release takes');
+  for (const where of [repo, origin]) {
+    assert.equal(git(where, 'tag', '-l'), 'shop-tools--v1.2.0\nv1.2.0');
+    for (const name of ['v1.2.0', 'shop-tools--v1.2.0']) {
+      assert.equal(git(where, 'rev-parse', `${name}^{commit}`), merge);
+      assert.equal(git(where, 'tag', '-l', '--format=%(contents)', name), 'D3. Refunds\n\nhttps://x/pull/3');
+    }
+  }
+  // A release.tag that is already the plugin's name is made once.
+  const same = shippedRelease(t, { plugin: { name: 'shop-tools', version: '1.2.0' }, release: { tag: 'shop-tools--v{version}' } });
+  assert.equal(same.run().stdout, `shop-tools--v1.2.0 ${same.merge}\n`);
+});
+
+test('tag makes one tag where there is no plugin manifest', (t) => {
+  const { repo, origin, merge, run } = shippedRelease(t);
+  const r = run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, `v1.2.0 ${merge}\n`);
+  for (const where of [repo, origin]) assert.equal(git(where, 'tag', '-l'), 'v1.2.0');
+});
+
+test('tag makes no plugin tag, and says so, where plugin.json does not hold the released version', (t) => {
+  for (const [version, holds] of [['0.9.0', 'version 0.9.0'], [undefined, 'no version']]) {
+    const { origin, merge, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version } });
+    const r = run();
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, `v1.2.0 ${merge}\nno shop-tools--v1.2.0: .claude-plugin/plugin.json holds ${holds}\n`);
+    assert.equal(git(origin, 'tag', '-l'), 'v1.2.0');
+  }
+});
+
+test('tag stops before making either tag when one exists', (t) => {
+  const names = ['v1.2.0', 'shop-tools--v1.2.0'];
+  for (const taken of names) {
+    for (const where of ['here', 'on origin']) {
+      const { repo, origin, run } = shippedRelease(t, { plugin: { name: 'shop-tools', version: '1.2.0' } });
+      git(where === 'here' ? repo : origin, 'tag', taken, 'main');
+      const r = run();
+      assert.equal(r.code, 2, `${taken} ${where}`);
+      assert.ok(r.stderr.includes(`tag ${taken} already exists${where === 'here' ? '' : ' on origin'}; a tag is never moved`), r.stderr);
+      assert.equal(git(repo, 'tag', '-l'), where === 'here' ? taken : '', 'nothing is made here');
+      assert.equal(git(origin, 'tag', '-l'), where === 'here' ? '' : taken, 'nothing is pushed');
+    }
+  }
+});
+
+test('tag leaves nothing behind when the second tag cannot be made', (t) => {
+  const { repo, origin, run } = shippedRelease(t, { plugin: { name: 'not a ref', version: '1.2.0' } });
+  const r = run();
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr, /git tag not a ref--v1\.2\.0: /);
+  for (const where of [repo, origin]) assert.equal(git(where, 'tag', '-l'), '');
 });

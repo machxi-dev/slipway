@@ -13,7 +13,7 @@ const CEILINGS = {
   // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree.
   'skills/scope/SKILL.md': 7168,
   'skills/build/SKILL.md': 6656, // raised in D8.1: it enters the lane worktree, and goes on from its agents' notices
-  'skills/ship/SKILL.md': 7168, // raised in D8.1: it enters the lane worktree and leaves it
+  'skills/ship/SKILL.md': 7680, // raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
   'skills/init/SKILL.md': 5120,
