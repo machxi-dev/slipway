@@ -13,10 +13,6 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D9 — The slipway--v tags of every release, protected
-
-The release tag ruleset covers `slipway--v*` beside `v*`, and the releases from v0.1.0 to v0.5.0 get their `slipway--v…` tags.
-
 ## Candidates
 
 - PowerShell tool allow rules let `a; b` chains through, so the one-command rule is unenforced there; the pwsh parser once timed out on a plain `npm ci`.
