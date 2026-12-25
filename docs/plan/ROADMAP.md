@@ -13,15 +13,9 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D8 — Slipway brought in line with Claude Code's docs, from worktree to release
+### D9 — The slipway--v tags of every release, protected
 
-All 11 findings of the v0.5.0 docs review: one session goes from plan to ship by entering the lane worktree and leaving it, build continues on its agents' completion notices with no model pin, the guard fails closed and covers the plain commands and the read-only agents, scope can read how a record is written, ship also tags the name Claude Code resolves, and a small eval suite runs by hand before a release.
-
-- Needs: a spike on Windows, first, whose answer decides the skills' wording: `EnterWorktree` into a sibling worktree, a subagent whose Bash runs there, `ExitWorktree`, the folder removed. Also whether `claude plugin eval` runs on the operator's account; if not, the cases are written and running them is carried.
-- Source: the operator's review document, "Slipway v0.5.0 against Claude Code's docs", its "Suggested solutions". Decided there on 2026-12-24, not to be asked again: `EnterWorktree` as the main path, with a stop where the tool is missing; no model or effort pin on build; the guard fails closed; evals by hand before a release, not in CI; the repository stays the plugin root.
-- For scope to settle: a hook that blocks when `node` is missing cannot tell a Slipway repository from another, so failing closed reaches every repository where the plugin is enabled.
-- Order, by the review's finding numbers: the spike; the skills and agents (1 the worktree, 2 the background builder, 7 the record-writing file scope reads, 10 `omitClaudeMd` on the gate runner); the guard and its record (3 failing closed and the missed commands, 5 the read-only agents, 9 one handler with no `if` filter); the release (6 the `slipway--v{version}` tag, 8 the version in `plugin.json` alone); the evals last, so they test the new wording (4). Finding 11, the layout kept, is one line in the design.
-- Records: a new record superseding 0003 (Hooks enforce the process's never rules), carrying its Guard rule line, for failing closed, the wider refusals, the digest deny rule and the read-only agents' allowlists.
+The release tag ruleset covers `slipway--v*` beside `v*`, and the releases from v0.1.0 to v0.5.0 get their `slipway--v…` tags.
 
 ## Candidates
 
