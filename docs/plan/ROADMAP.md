@@ -7,6 +7,7 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 - **Maintenance** — follow-ups left from shipped versions: stale docs, flaky tests. D1.
 - **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4, D5, D6.
 - **Context** — what a session loads and what enforces the process, checked against Claude Code's own guidance (2026-12-21). D7.
+- **Docs alignment** — where Slipway leans on behaviour Claude Code's docs contradict, or leaves a documented mechanism unused (review of 2026-12-23). D8.
 
 ## Planned
 

@@ -9,5 +9,10 @@
   },
   "enabledPlugins": {
     "slipway@slipway": true
+  },
+  "permissions": {
+    "deny": [
+      "Edit(/{{digests}}/**)"
+    ]
   }
 }

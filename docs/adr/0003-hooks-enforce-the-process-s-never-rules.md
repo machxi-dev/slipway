@@ -1,6 +1,6 @@
 # 0003. Hooks enforce the process's never rules
 
-- Status: accepted
+- Status: superseded by [0004](0004-the-guard-fails-closed-and-holds-the-read-only-agents-to-the.md)
 - Date: 2026-12-21
 - Supersedes: none
 

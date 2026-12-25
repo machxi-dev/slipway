@@ -12,15 +12,15 @@
   "commands": {
     "check": "node --test",
     "step-check": "node --test",
-    "gate": "node --test && claude plugin validate . --strict"
+    "gate": "node --test && claude plugin validate . --strict",
+    "evals": "claude plugin eval . --scaffold --ablation none --no-publish --allow-tools Bash Edit Write"
   },
   "ci": { "default": "on", "workflow": "test.yml", "main": "on" },
   "merge": "merge-commit",
   "release": {
     "tag": "v{version}",
     "title": "Slipway v{version}",
-    "versionFile": ".claude-plugin/plugin.json",
-    "also": [".claude-plugin/marketplace.json"]
+    "versionFile": ".claude-plugin/plugin.json"
   },
   "areas": {
     "skills": { "paths": ["skills/**"] },

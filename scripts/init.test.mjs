@@ -51,7 +51,7 @@ test('init on a new repository writes the config, the ledger, the records index,
   assert.ok(!loader.startsWith('---'), 'the general loader has no paths, so it loads in every session');
   // An @ import resolves against the loader's own folder.
   assert.match(loader, /^@\.\.\/\.\.\/docs\/rules\/general\.md$/m);
-  assert.deepEqual(JSON.parse(read(repo, '.claude/settings.json')), JSON.parse(read(PLUGIN_ROOT, 'templates/settings-fragment.json')));
+  assert.deepEqual(JSON.parse(read(repo, '.claude/settings.json')), JSON.parse(read(PLUGIN_ROOT, 'templates/settings-fragment.json').replace('{{digests}}', 'docs/rules')));
   assert.match(read(repo, 'CLAUDE.md'), /A lane closes with `\/slipway:ship`/);
   assert.match(read(repo, 'README.md'), /claude plugin install slipway@slipway --scope project/);
 });
@@ -127,7 +127,7 @@ test('settings, CLAUDE.md and README keep what they had and gain only what is mi
   writeFileSync(path.join(repo, 'README.md'), '# Shop\n');
   const { actions } = quiet(repo, { check: 'make test' });
   const s = JSON.parse(read(repo, '.claude/settings.json'));
-  assert.deepEqual(s.permissions, { allow: ['Bash(ls)'] });
+  assert.deepEqual(s.permissions, { allow: ['Bash(ls)'], deny: ['Edit(/docs/rules/**)'] });
   assert.deepEqual(s.enabledPlugins, { 'slipway@slipway': false, 'other@x': true }, 'an operator’s explicit false stays');
   assert.equal(s.extraKnownMarketplaces.slipway.source.repo, 'machxi-dev/slipway');
   assert.ok(read(repo, 'CLAUDE.md').startsWith('# House rules\n\nBe kind.\n\n<!-- slipway -->\n'));
@@ -135,6 +135,34 @@ test('settings, CLAUDE.md and README keep what they had and gain only what is mi
   for (const p of ['.claude/settings.json', 'CLAUDE.md', 'README.md']) {
     assert.equal(actions.find((a) => a.path === p).action, 'updated', p);
   }
+});
+
+test('init writes the deny rule for the digests', (t) => {
+  const deny = (repo) => JSON.parse(read(repo, '.claude/settings.json')).permissions?.deny;
+  const settle = (repo, settings) => {
+    mkdirSync(path.join(repo, '.claude'), { recursive: true });
+    writeFileSync(path.join(repo, '.claude/settings.json'), JSON.stringify(settings));
+  };
+  // The configured folder, as a rule writes a path: `/` for the project, forward slashes, no `./` and no closing slash.
+  const custom = tempRepo(t, 'custom');
+  quiet(custom, { check: 'x', digests: './doc/digests/' });
+  assert.deepEqual(deny(custom), ['Edit(/doc/digests/**)']);
+  // A list the repository already has gains it after its own, and never twice.
+  const listed = tempRepo(t, 'listed');
+  settle(listed, { permissions: { deny: ['Read(./.env)'] } });
+  quiet(listed, { check: 'x' });
+  assert.deepEqual(deny(listed), ['Read(./.env)', 'Edit(/docs/rules/**)']);
+  const { actions } = quiet(listed, {});
+  assert.deepEqual(deny(listed), ['Read(./.env)', 'Edit(/docs/rules/**)']);
+  assert.equal(actions.find((a) => a.path === '.claude/settings.json').action, 'kept');
+  // A folder that holds the records or the plans too is not denied whole.
+  const shared = tempRepo(t, 'shared');
+  const { warnings } = quiet(shared, { check: 'x', digests: 'docs' });
+  assert.equal(deny(shared), undefined);
+  assert.match(warnings.join('\n'), /docs is not a folder of the digests' own .* gains no deny rule/);
+  const broken = tempRepo(t, 'broken');
+  settle(broken, { permissions: { deny: 'Read(./.env)' } });
+  assert.throws(() => quiet(broken, { check: 'x' }), /permissions\.deny must be a list/);
 });
 
 test('records already present are adopted with --brownfield, and flagged without it', (t) => {

@@ -63,7 +63,8 @@ const USAGE = `usage: slipway <verb> [args]
   release notes [--out <file>]
                          print the release title; write the version's CHANGELOG.md section to the file
   tag D<n> --head <sha> [--commit <sha>] [--pr <url>] [--title <t>]
-                         tag the merge commit of a shipped lane; never moves a tag
+                         tag the merge commit of a shipped lane; never moves a tag. With a release block and a
+                         .claude-plugin/plugin.json, also tag it <plugin name>--v<version>
   config                 check slipway.config.json and print it with its defaults filled in
   version                print the plugin's version
 
@@ -314,7 +315,8 @@ const verbs = {
     if (rest.length !== 1) throw new UsageError('usage: slipway tag D<n> --head <sha> [--commit <sha>] [--pr <url>] [--title <t>]');
     const n = parseLaneArg(rest[0]).n;
     const t = tag(root, config, n, { head: opts.head, commit: opts.commit, pr: opts.pr, title: opts.title });
-    out(`${t.name} ${t.sha}`);
+    for (const name of t.names) out(`${name} ${t.sha}`);
+    if (t.skipped) out(t.skipped);
     return 0;
   },
   async config(args, { cwd, out }) {

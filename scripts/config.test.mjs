@@ -36,7 +36,7 @@ test("the §9 config (this repository's own) loads, with release in place of tag
   assert.equal(c.lane.setup, null);
   assert.deepEqual(c.lane.copy, []);
   assert.deepEqual(c.locks.tiers, []);
-  assert.deepEqual(c.release, { tag: 'v{version}', title: 'Slipway v{version}', versionFile: '.claude-plugin/plugin.json', also: ['.claude-plugin/marketplace.json'] });
+  assert.deepEqual(c.release, { tag: 'v{version}', title: 'Slipway v{version}', versionFile: '.claude-plugin/plugin.json', also: [] });
   assert.deepEqual(c.areas.skills, { paths: ['skills/**'], skills: [] });
 });
 

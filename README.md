@@ -21,10 +21,12 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | --- | --- |
 | `/slipway:plan` | Turn a goal or a finding into rows in the ledger. |
 | `/slipway:scope` | Write a deliverable's one-page plan and records, ask your decisions in one batch, and open its branch. |
-| `/slipway:build` | Build the plan's steps, each in a forked builder agent, each reviewed once. |
+| `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
 | `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |
 | `/slipway:init` | Make a repository ready for Slipway. |
+
+One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
 
 ## Requirements
 
@@ -45,6 +47,8 @@ Then, in Claude Code, run `/slipway:init`.
 
 Every other clone of that repository runs the second command once. The committed settings turn the plugin on but do not download it.
 
+Each release is tagged `v<version>`, which you can pin as the marketplace's `ref`. When another plugin depends on a version range of Slipway, Claude Code looks up a second tag on the same commit, `slipway--v<version>`; the ship makes that one itself from 0.6.0 on.
+
 ## Developing Slipway
 
 ```sh
@@ -52,6 +56,16 @@ git worktree add --detach ../slipway-plugin origin/main     # once: the copy of 
 claude --plugin-dir ../slipway-plugin                       # load it for one session
 node --test                                                 # the scripts' tests
 claude plugin validate . --strict                           # the manifests and every skill's and agent's frontmatter
+bin/slipway run evals                                       # before a release: what the skills make Claude do (paid)
+```
+
+`slipway run evals` runs the five cases in `evals/` with `claude plugin eval`: plan commits nothing on the default branch, scope asks its decisions in one message before it writes, build's orchestrator edits nothing itself, a reviewer changes no file, and ship stops once, at the decisions. Each case is three real sessions, so every run is paid model usage; run it by hand before a release, never in CI. Start it from a terminal in the checkout with that checkout's `bin/` first on `PATH`: the cases find `slipway` only there, since Claude Code did not add the plugin's `bin/` in an eval (2.1.358), and another `slipway` on `PATH` would be the CLI they run. It needs macOS, or Linux or WSL2 with `bubblewrap` and `socat` installed, since Claude Code runs these cases only inside its sandbox. Options go after the name, such as `--case "ship-*" --runs 1` for one case once, `--max-cost-usd 10` for a ceiling, or `--trust-plugin` where no terminal can answer the trust question. The report stays in `evals/results/`, which git ignores.
+
+On Linux and WSL2, also move the temporary folder out of `/tmp`. Claude Code's eval sandbox refuses writes there, which reaches the case's own workspace ([anthropics/claude-code#104631](https://github.com/anthropics/claude-code/issues/104631)), so commands fail with `Read-only file system` and the scores mean nothing. Keep the checkout outside your home folder, which the sandbox cannot read:
+
+```sh
+mkdir -p ~/.cache/claude-eval-tmp
+TMPDIR="$HOME/.cache/claude-eval-tmp" PATH="$PWD/bin:$PATH" bin/slipway run evals
 ```
 
 Claude Code loads the plugin from a separate worktree of `main`, not from the copy you edit. It treats every file under a `--plugin-dir` path as sensitive and refuses edits to it, so a session that loaded this working copy could not change it. Every lane shares that one worktree, so refresh it only between lanes, when none is open; the next lane then runs on what the last one shipped:

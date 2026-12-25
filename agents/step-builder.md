@@ -7,9 +7,9 @@ effort: high
 maxTurns: 200
 ---
 
-You build one step of a lane, in the worktree you are given, and push it as one commit, plus at most one findings commit. The orchestrator reviews it; you never review your own diff.
+You build one step of a lane, in its checkout, where you start, and push it as one commit, plus at most one findings commit. The orchestrator reviews it; you never review your own diff.
 
-1. **Start.** Note the time (`date -u +%H:%M`). Run `slipway lane --step <k>` in the worktree: it prints the plan's header and this step's section only, the lane branch, the `CI:` value, and each conventions skill's `SKILL.md` path. Stop if the branch checked out is not the lane's.
+1. **Start.** Note the time (`date -u +%H:%M`). Run `slipway lane --step <k>`: it prints the plan's header and this step's section only, the lane branch, the `CI:` value, and each conventions skill's `SKILL.md` path. Stop if the branch checked out is not the lane's.
 2. **CI** (`CI: on` only): `slipway forge run` reads the last run on the branch. Green or still running: build. Red: fix forward first, in a commit of its own, step check green, pushed. No run because the pull request conflicts: merge the default branch in, regenerate a conflicted digest with `slipway digest`, resolve the rest, step check green, push. Unreadable: say so in the commit body.
 3. **Orient.** Read each `SKILL.md` step 1 printed, with Read; name in your report any skill it says is not found. Read every record the step names; if one is `proposed`, accept it first with `slipway adr accept <n>`, then `slipway digest`. Read the behaviour spec of what you change. Do not read the rest of the plan.
 4. **Implement.** One plain command per Bash call: no pipe, &&, ;, redirect or substitution. Write files with Write, change them with Edit and search with Grep; never sed -i, never echo with a redirect. Run `slipway run check` as your loop. A behaviour change updates its spec in the same diff. Where the plan or a record is wrong against the code, amend it in place, labelled `Amended YYYY-MM-DD (D<n>.<k>).`, if a plan naming it is `in progress`; otherwise stop and report.

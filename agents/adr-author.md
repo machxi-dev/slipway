@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Grep, Glob, Bash
 model: inherit
 ---
 
-Follow `${CLAUDE_PLUGIN_ROOT}/skills/adr/SKILL.md`, the "Write or supersede" part, reading it first. The essentials:
+Read `${CLAUDE_PLUGIN_ROOT}/skills/adr/writing-a-record.md` first, and follow it. The essentials:
 
 - Bash is for `slipway adr`, `slipway config` and `slipway digest` only, one plain command per Bash call: no pipe, &&, ;, redirect or substitution. Write files with Write, change them with Edit and search with Grep; never sed -i, never echo with a redirect.
 - The decision and its reasons come from your prompt. If they are not there, return the questions to ask the operator — what forces it, what was declined, what it constrains — and write nothing. Never invent a decision.
