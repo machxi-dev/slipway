@@ -97,6 +97,8 @@ Some paths are always stop paths, because they prove or limit the lane: `slipway
 | Key | Default | What it is |
 | --- | --- | --- |
 | `auto.stopPaths` | `[]` | Globs relative to the repository, with forward slashes, such as `"db/**"`: a lane that changes a file one of them matches does not merge without you. Only `**`, `*` and `?` are wildcards; braces are refused. An entry without a wildcard is a file, or a folder with all it holds. Letter case is ignored. Needs Slipway 0.7.0 or later: an earlier one refuses the key. |
+| `auto.allow` | `[]` | Commands a session that `slipway auto` starts may run beside `slipway`, `git`, `node`, `npm` and the `gh` commands that only read, such as `"pnpm"` or `"gh api"`: a command's first words, each allowed with any arguments. Nobody is there to ask, so any other command that would need a yes is refused. An entry that names a shell, a command that runs any other, such as `sudo` or `xargs`, everything (`*`), or a merge, a tag or marking ready is refused here. This is a list, not a sandbox: `node` alone can run any code. Needs Slipway 0.8.0 or later: an earlier one refuses the key. |
+| `auto.notify` | none | One command, run from the repository's root through the platform's shell, that gets a notice's text on its standard input: a webhook call or a desktop notice, for instance. `SLIPWAY_EVENT` is `ready` or `stopped` for a lane, `waiting` when a wait for your plan limit starts, or `finished` at the end of the run; `SLIPWAY_LANE` (`d45`) and `SLIPWAY_URL`, the pull request, are set where there is one. The text may hold what Claude wrote, so do not put it on a command line. A command that fails or takes more than a minute is a line in the output and stops nothing. Needs Slipway 0.8.0 or later. |
 
 ### `areas`
 

@@ -1,5 +1,5 @@
 // Test helpers shared by the scripts' tests: temporary git repositories and running bin/slipway.
-import { mkdtempSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -23,6 +23,20 @@ export function tempRepo(t, name = 'repo') {
   git(repo, 'config', 'core.autocrlf', 'false');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'root');
   return repo;
+}
+
+/**
+ * A stand-in for `claude` that does what `plan` says (fixtures/claude.mjs): { env, dir, seen }, `env` to start it with,
+ * `dir` a folder of its own, and `seen()` how it was started: its arguments, prompt, folder and environment.
+ */
+export function fakeClaude(t, plan) {
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'slipway-claude-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const out = path.join(dir, 'seen.json');
+  const file = path.join(dir, 'plan.json');
+  writeFileSync(file, JSON.stringify({ ...plan, out }));
+  const env = { ...process.env, SLIPWAY_CLAUDE: path.join(PLUGIN_ROOT, 'scripts', 'fixtures', 'claude.mjs'), FAKE_CLAUDE: file };
+  return { env, dir, seen: () => JSON.parse(readFileSync(out, 'utf8')) };
 }
 
 /** Run bin/slipway through node, as the Bash tool's PATH entry would. */

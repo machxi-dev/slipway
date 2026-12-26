@@ -39,7 +39,7 @@ export function slipwayEnv({ root, config, name, pluginRoot, base = process.env 
 }
 
 /** Signal the command and everything it started: its process group on POSIX, its process tree on Windows. */
-function signalTree(child, sig) {
+export function signalTree(child, sig) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });

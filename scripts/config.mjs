@@ -22,6 +22,38 @@ export class ConfigError extends Error {
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isString = (v) => typeof v === 'string' && v.length > 0;
 
+/** The commands that merge, mark ready or tag, which no session `slipway auto` starts may run (record 0007). */
+export const DENIED_COMMANDS = [
+  'slipway forge merge',
+  'slipway forge ready',
+  'slipway tag',
+  'slipway auto',
+  'gh pr merge',
+  'gh pr ready',
+  'gh release create',
+  'gh release edit',
+  'git tag',
+  'npm version',
+];
+
+// Shells, and commands that run whatever command follows them: allowing one allows everything.
+const SHELLS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'csh', 'tcsh', 'cmd', 'powershell', 'pwsh', 'wsl'];
+const RUNS_ANY = ['env', 'eval', 'exec', 'source', '.', 'command', 'sudo', 'doas', 'su', 'xargs', 'nohup', 'time', 'timeout', 'ssh'];
+
+/** Why an `auto.allow` entry is refused, or null. An entry is a command's first words, and its arguments are free. */
+function refusedAllow(command) {
+  // Any other character could end the permission rule, widen it, or stand for a second command.
+  if (!/^[\w@./][\w@./:=+-]*( [\w@./:=+-]+)*$/.test(command)) {
+    return 'is not a command\'s first words, such as "pnpm" or "gh api": words of letters, digits and @ . / : = + - _ with one space between them';
+  }
+  const words = command.toLowerCase().split(' ').map((w) => w.split('/').at(-1).replace(/\.(exe|cmd|bat)$/, ''));
+  if (words.some((w) => SHELLS.includes(w)) || RUNS_ANY.includes(words[0]) || words[0] === '') return 'names a shell or a command that runs any other, which would allow everything';
+  const plain = words.join(' ');
+  const merges = ['git', 'gh', 'glab', 'slipway'].includes(words[0]) && words.includes('merge');
+  if (merges || DENIED_COMMANDS.some((d) => plain === d || plain.startsWith(`${d} `))) return 'merges, marks ready or tags, which only the runner does';
+  return null;
+}
+
 /** Validate a parsed config and return it with every default filled in. Throws ConfigError. */
 export function normalize(raw, file = CONFIG_FILE) {
   const problems = [];
@@ -148,8 +180,18 @@ export function normalize(raw, file = CONFIG_FILE) {
   const merge = oneOf(raw.merge, 'merge', MERGES, 'merge-commit');
 
   const autoIn = section(raw.auto, 'auto');
-  known(autoIn, 'auto', ['stopPaths']);
-  const auto = { stopPaths: strings(autoIn.stopPaths, 'auto.stopPaths', []) };
+  known(autoIn, 'auto', ['stopPaths', 'allow', 'notify']);
+  const auto = {
+    stopPaths: strings(autoIn.stopPaths, 'auto.stopPaths', []),
+    allow: strings(autoIn.allow, 'auto.allow', []),
+    notify: str(autoIn.notify, 'auto.notify', null, { nullable: true }),
+  };
+  if (Array.isArray(auto.allow)) {
+    for (const command of auto.allow) {
+      const why = isString(command) ? refusedAllow(command) : null;
+      if (why) bad('auto.allow', `"${command}" ${why}`);
+    }
+  }
   if (Array.isArray(auto.stopPaths)) {
     for (const glob of auto.stopPaths) {
       // Such a glob matches no file, so the stop it was written for would never hold. `[` is a literal in real paths.

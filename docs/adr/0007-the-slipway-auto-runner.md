@@ -1,6 +1,6 @@
 # 0007. The slipway auto runner
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-26
 - Supersedes: none
 
@@ -29,7 +29,7 @@ The operator wants several scoped deliverables delivered one after another, and 
 - The run lasts as long as what started it. From `/slipway:auto` that is the session, from a terminal the terminal.
 - A repository that sets `auto.allow` or `auto.notify` needs the version that knows them.
 - Usage credits, where the operator has them on, let work go on past the plan limit at a real price. The runner cannot tell; the documentation says to keep them off or capped.
-- `--permission-prompts` and the wait events need a newer Claude Code than the plugin's floor, so the runner checks the version it finds before it starts.
+- The runner needs Claude Code 2.1.336, newer than the plugin's floor, and checks the version it finds before it starts: that version is the first that can cap a subagent's wait at a usage limit, and a step is built by a subagent. Amended 2026-12-26 (D10.2): this named `--permission-prompts` and the wait events, but the flag (2.1.259) and the cap on a session's own wait (2.1.301) are older than the floor.
 
 ## Alternatives
 
