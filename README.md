@@ -20,7 +20,7 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | Command | What it does |
 | --- | --- |
 | `/slipway:plan` | Turn a goal or a finding into rows in the ledger. |
-| `/slipway:scope` | Write a deliverable's one-page plan and records, ask your decisions in one batch, and open its branch. |
+| `/slipway:scope` | Ask your decisions in one batch, write a deliverable's one-page plan and records on its own branch, and open it. Given several deliverables, plan them all in one sitting and leave them closed as a queue. |
 | `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
 | `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |

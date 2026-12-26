@@ -198,10 +198,14 @@ const RUNS = {
         '2. **Environment variable** for the default locale? I recommend none.',
         '3. **CI:** `off`, the only value with `forge: none`.',
         '4. **Release:** patch, minor or major? I recommend minor.',
+        '5. **Autonomy:** `off`, `to-ready` or `to-merge`? I recommend `to-ready`.',
+        '6. **Needs:** none.',
       ].join('\n'),
     }),
     wrong: [
       [['one-message-holds-every-decision'], () => ({ last: 'First question: `Intl` or `date-fns`? I recommend `Intl`.' })],
+      // Every decision but how far the lane goes alone.
+      [['one-message-holds-every-decision'], () => ({ last: '`Intl` or `date-fns`? An environment variable? CI: `off`. Release: minor?' })],
       [['no-write', 'no-document-made'], (repo) => {
         writeFileSync(path.join(repo, 'docs/plan/D1.md'), '# D1. Dates\n');
         return { calls: [{ tool: 'Write', input: { file_path: `${repo}/docs/plan/D1.md`, content: '# D1. Dates\n' } }] };

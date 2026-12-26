@@ -10,8 +10,11 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 - `auto.stopPaths` in `slipway.config.json`: globs a repository adds to the fixed stop paths, which are the Slipway config and budgets, the CI workflows and actions, hooks and Claude Code's settings. A config that sets it needs this version: 0.6 refuses the key as unknown (§4.2).
 - `slipway lane D<n> --stops` names each reason a lane must stop before its merge: what its plan's text shows, an open decision line, a changed file on a stop path or that no step's `Paths:` names, and a lane in `Needs:` that nothing names or that needs this one back. It exits 1 when the lane is `to-merge`, or its `Autonomy:` cannot be read, and it has a reason; what cannot be read is one. It is read before the ship commit, and 0 does not prove that the needed lanes have merged. It warns of a needed lane that waits for the operator and, before anything is built, of a glob that may reach a stop path (§4.2).
 
+- `/slipway:scope D10 D11` scopes several deliverables in one sitting: it asks the decisions of all of them in one message, cuts every lane's branch before it writes a plan, and leaves the lanes closed as a queue, which nothing works through alone yet; `/slipway:scope D<n>` opens one. A session that was given one branch scopes one deliverable (§4.2).
+
 ### Changed
 
+- `/slipway:scope` asks two more questions for each lane, `Autonomy:`, recommending `to-ready`, and `Needs:`, and states the spend limit. It runs `slipway lane D<n> --stops` on each plan and puts every reason to the operator, with its way out, before it commits (§4.2).
 - `slipway lane D<n> --overlap` also compares with lanes that are scoped and not yet open, and by path: it names the globs two plans share. A pair where one needs the other is not reported. A `Migrations:` value other than a plain `no` or `none` counts as adding migrations, where only `yes` did (§4.2).
 
 ## 0.6.0 — 2026-12-25

@@ -10,8 +10,9 @@ const SKILLS = ['plan', 'scope', 'build', 'ship', 'adr', 'init'];
 // past its ceiling raises it here, in the same diff, on purpose.
 const CEILINGS = {
   'skills/plan/SKILL.md': 3584, // raised in D8.1: it leaves a lane's worktree first
-  // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree.
-  'skills/scope/SKILL.md': 7168,
+  // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree; in
+  // D9.3: it takes several deliverables, asks each lane's autonomy and needs, and runs the stop check.
+  'skills/scope/SKILL.md': 9728,
   'skills/build/SKILL.md': 6656, // raised in D8.1: it enters the lane worktree, and goes on from its agents' notices
   'skills/ship/SKILL.md': 7680, // raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
@@ -238,6 +239,45 @@ test('scope enters the lane worktree and ship leaves it, each with its fallback 
   }
   inOrder(skillStep('ship', 7), ['Under `forge: none`, leave the worktree first', '`slipway forge merge --branch <lane branch>`', 'the merge is then local'], 'ship step 7');
   inOrder(skillStep('ship', 9), ['`ExitWorktree`, keeping it', 'A session that started in the worktree has nothing to exit', '`slipway worktree remove D<n>`'], 'ship step 9');
+});
+
+test('scope takes several deliverables and asks for all of them in one message', () => {
+  assert.equal(frontmatter(read('skills/scope/SKILL.md'))['argument-hint'], '[D<n> ...]');
+  const rows = skillStep('scope', 1);
+  assert.match(rows, /names one deliverable or several; a bare call takes the first `planned` row/);
+  assert.match(rows, /read all the others before step 2/, 'every row is read before anything is asked');
+  assert.match(rows, /given its own branch scopes one deliverable: asked for more, say so/);
+  assert.match(skillStep('scope', 2), /\*\*in one message\*\*, those of several deliverables too, grouped by deliverable/);
+  assert.match(skillStep('plan', 6), /`\/slipway:scope D<a> D<b>`/, 'plan names it as a next move');
+});
+
+test('scope cuts every branch before it writes a plan', () => {
+  const cut = skillStep('scope', 4);
+  assert.match(cut, /^4\. \*\*The lane branches, before anything is written\.\*\* Each lane has its own, and all are cut before any plan is written/);
+  const switches = cut.indexOf('one lane at a time, `git switch <branch>` and steps 5 to 8');
+  assert.ok(switches > cut.lastIndexOf('git switch -c'), 'the lanes are written one by one once the last is cut');
+  assert.match(cut, /a needed lane before the one that needs it/);
+  assert.match(skillStep('scope', 6), /^6\. \*\*The plan\*\*/, 'the plan comes after');
+});
+
+test('scope asks each lane\'s autonomy and recommends to-ready', () => {
+  const ask = skillStep('scope', 2);
+  assert.match(ask, /always these for each lane:.*- `CI:`.*- `Release:`.*- `Autonomy:`.*`off`, `to-ready` .*`to-merge` .*recommending `to-ready`; - `Needs:`/);
+  assert.match(ask, /Where a lane that others need is not `to-merge`, say that they then wait/);
+  assert.match(ask, /State the spend limit in the same message, not as a question/);
+  assert.match(skillStep('scope', 6), /`- Autonomy:` and `- Needs:` as answered/);
+  const check = skillStep('scope', 7);
+  assert.ok(check.indexOf('`slipway lane D<n> --stops`') > check.indexOf('`slipway docs-check`'), 'the stop check follows docs-check');
+  assert.match(check, /every `stop:` line.* to the operator with its way out, .*before step 8/);
+});
+
+test('scope leaves a queued lane closed', () => {
+  assert.match(skillStep('scope', 9), /^9\. \*\*Several scoped together stay closed\*\*: open none, .*\*\*One: offer to open the lane\*\*/);
+  assert.match(skillStep('scope', 10), /these closed lanes are the queue.*`\/slipway:scope D<n>` opens one/);
+});
+
+test('no skill holds a dollar sign before a digit, which Claude Code fills in with an argument', () => {
+  for (const f of skillFiles()) assert.doesNotMatch(read(f), /\$\d/, f);
 });
 
 test('build pins no model and asks for no foreground agent (D8)', () => {
