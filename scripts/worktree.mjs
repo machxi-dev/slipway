@@ -101,6 +101,12 @@ export function makeWorktree(root, config, arg, { pluginRoot, log = () => {}, ag
     out.created = true;
     log(`worktree ${dir} on ${lane.branch}`);
   }
+  return Object.assign(out, furnish(main, dir, config, { pluginRoot, log }));
+}
+
+/** Give a lane's checkout lane.copy's files and run lane.setup in it: { copied, skipped, setup }. `branch` is slipwayEnv's. */
+function furnish(main, dir, config, { pluginRoot, log, branch }) {
+  const out = { copied: [], skipped: [], setup: null };
   // Files the lane needs that git does not carry; named, never printed (§14).
   for (const f of config.lane.copy) {
     const from = path.join(main, f);
@@ -118,11 +124,43 @@ export function makeWorktree(root, config, arg, { pluginRoot, log = () => {}, ag
   }
   if (config.lane.setup) {
     log(`lane.setup: ${config.lane.setup}`);
-    const env = slipwayEnv({ root: dir, config, name: 'lane.setup', pluginRoot });
+    const env = slipwayEnv({ root: dir, config, name: 'lane.setup', pluginRoot, branch });
     const s = spawnSync(config.lane.setup, { cwd: dir, shell: true, stdio: 'inherit', env });
     out.setup = s.status ?? 1;
   }
   return out;
+}
+
+/** Whether git lists `dir` as a worktree of the repository that is on no branch. */
+function detachedAt(main, dir) {
+  const entries = (git(main, ['worktree', 'list', '--porcelain']).stdout ?? '').split('\n\n').map((e) => e.trim().split('\n'));
+  return entries.some(([first, ...rest]) => first.startsWith('worktree ') && norm(first.slice(9)) === norm(dir) && rest.includes('detached'));
+}
+
+/**
+ * A checkout of lane n's commit `sha` and nothing beside it, for a gate that nobody watches (record 0007): files an
+ * ignore rule hides in the lane's worktree are not in it. It is `<the lane's worktree>-gate`, on no branch, with
+ * lane.copy's files and lane.setup run as for the lane on `branch`. One that a run which was cut off left there is
+ * deleted first, since nobody knows what it holds. Returns { path, setup, drop }, `drop` deleting it.
+ */
+export function commitCheckout(root, config, n, sha, { pluginRoot, branch, log = () => {} }) {
+  const main = mainRoot(root);
+  const dir = `${laneWorktree(config, main, n)}-gate`;
+  // The folder first, by Node, which takes a link or a Windows junction in it for what it is; then git's entry for it.
+  const drop = () => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // Twice: git locks one while it is being made, and leaves the lock where it was cut off.
+    const r = git(main, ['worktree', 'remove', '--force', '--force', dir]);
+    if (r.status !== 0) throw new Error(`git worktree remove ${dir}: ${r.stderr.trim()}`);
+  };
+  if (existsSync(dir)) {
+    if (!detachedAt(main, dir)) throw usage(`${dir} is where the gate's own checkout goes, and is something else; move it aside`);
+    drop();
+  }
+  // -f: git may still list the folder of one that is gone.
+  const r = git(main, ['worktree', 'add', '-q', '-f', '--detach', dir, sha]);
+  if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
+  return { path: dir, setup: furnish(main, dir, config, { pluginRoot, log, branch }).setup, drop };
 }
 
 /** The worktree that has `branch` checked out, or null; an entry whose folder is gone (prunable) is none. */

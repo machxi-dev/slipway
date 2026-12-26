@@ -138,6 +138,52 @@ export function mergedAs(root, config, branch, head) {
   return { commit: pr.mergeCommit.oid, url: pr.url };
 }
 
+/**
+ * Whether the forge merges into the default branch through a merge queue: it then takes a merge as a request, and merges
+ * the lane, or not, at a time of its own.
+ */
+export function hasMergeQueue(root, config) {
+  if (config.forge === 'none') return false;
+  const query = 'query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: $branch) { id } } }';
+  let out;
+  try {
+    out = gh(root, ['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-f', `branch=${config.defaultBranch}`, '-f', `query=${query}`]);
+  } catch (err) {
+    if (/'mergeQueue' doesn't exist/.test(err.message)) return false; // a GitHub server from before merge queues
+    throw err;
+  }
+  return Boolean(JSON.parse(out).data?.repository?.mergeQueue);
+}
+
+/** Turn auto-merge off for a branch's pull request, whoever turned it on. False when it is on still. */
+export function stopAutoMerge(root, config, branch) {
+  if (config.forge === 'none') return true;
+  const on = () => Boolean(JSON.parse(gh(root, ['pr', 'view', branch, '--json', 'autoMergeRequest'])).autoMergeRequest);
+  if (!on()) return true;
+  try {
+    gh(root, ['pr', 'merge', branch, '--disable-auto']);
+  } catch {} // the forge's own word follows
+  return !on();
+}
+
+const SKIP_CI = 'skip ci|ci skip|no ci|skip actions|actions skip';
+/**
+ * The body of a squash: the messages of the commits it takes, as the forge's own default has them, without what would
+ * keep CI from running on it. A lane's commits say `[skip ci]` for the lane's branch, not for the default one.
+ */
+function squashBody(root, config, tip) {
+  const r = git(root, ['log', '--reverse', '-z', '--format=* %B', `refs/remotes/origin/${config.defaultBranch}..${tip}`]);
+  if (r.status !== 0) throw new Error(`git log ${tip}: ${r.stderr.trim()}`);
+  return r.stdout
+    .split('\0')
+    .map((m) => m.trim())
+    .join('\n\n')
+    .replace(new RegExp(`^[ \\t]*(?:\\[(?:${SKIP_CI})\\]|skip-checks:[ \\t]*true)[ \\t]*$`, 'gim'), '')
+    .replace(new RegExp(`\\[(${SKIP_CI})\\]`, 'gi'), '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** Publish a tag's GitHub Release, its notes from a file or, without one, the forge's own. One that is there already is left. */
 export function publishRelease(root, { tag, title, notesFile = null }) {
   try {
@@ -230,7 +276,18 @@ export async function forge(root, config, verb, opts = {}) {
       // With --sha that commit alone is merged, whatever the branch has by now.
       const sha = opts.sha && commitNamed(root, opts.sha);
       if (none) return localMerge(root, config, branch, sha);
-      gh(root, ['pr', 'merge', branch, config.merge === 'squash' ? '--squash' : '--merge', ...(sha ? ['--match-head-commit', sha] : [])]);
+      const pin = sha ? ['--match-head-commit', sha] : [];
+      if (config.merge === 'squash') {
+        git(root, ['fetch', '-q', 'origin']);
+        const dir = mkdtempSync(path.join(tmpdir(), 'slipway-squash-'));
+        try {
+          const body = path.join(dir, 'body.md');
+          writeFileSync(body, `${squashBody(root, config, sha || `refs/remotes/origin/${branch}`)}\n`);
+          gh(root, ['pr', 'merge', branch, '--squash', '--body-file', body, ...pin]);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      } else gh(root, ['pr', 'merge', branch, '--merge', ...pin]);
       git(root, ['fetch', '-q', 'origin', config.defaultBranch]);
       return { code: 0, lines: [`merged ${branch} into ${config.defaultBranch}`] };
     }
@@ -257,30 +314,67 @@ export async function forge(root, config, verb, opts = {}) {
   }
 }
 
-/** Why the default branch's checkout cannot take a merge now, under forge none, or null. */
-export function mergeProblem(root, config) {
-  if (config.forge !== 'none') return null;
-  const target = config.defaultBranch;
+/** Why the default branch's checkout can take no merge at all now, or null. */
+function checkoutProblem(root, target) {
   const dir = worktreeOn(root, target);
   if (!dir) return `no worktree has ${target} checked out; check it out in the main checkout first`;
   return git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() ? `${dir} has uncommitted changes on ${target}` : null;
 }
 
+const inside = (dir, commit, ref) => git(dir, ['merge-base', '--is-ancestor', commit, ref]).status === 0;
+
+/**
+ * What the default branch's checkout has that origin's does not: null for nothing, `merge` for one merge of the lane's
+ * commit `sha`, or of one before it, that changes nothing itself, as a run cut off between its merge and its push leaves
+ * it, and `more` for anything else.
+ */
+function unpushed(dir, target, sha) {
+  const origin = `refs/remotes/origin/${target}`;
+  if (inside(dir, 'HEAD', origin)) return null;
+  const [, onto, merged, ...others] = git(dir, ['rev-list', '--parents', '-n', '1', 'HEAD']).stdout.trim().split(' ');
+  const tree = (commit) => git(dir, ['rev-parse', `${commit}^{tree}`]).stdout.trim();
+  const own = sha && merged && !others.length && inside(dir, onto, origin) && inside(dir, onto, merged) && inside(dir, merged, sha) && tree('HEAD') === tree(merged);
+  return own ? 'merge' : 'more';
+}
+
+const notOnOrigin = (dir, target) => `${target} in ${dir} has commits that are not on origin, which the merge would publish; push them, or take them out`;
+
+/**
+ * Why a script may not merge a lane into the default branch's checkout now, under forge none, or null. `sha` is the
+ * lane's proved commit, once there is one.
+ */
+export function mergeProblem(root, config, sha) {
+  if (config.forge !== 'none') return null;
+  const target = config.defaultBranch;
+  const problem = checkoutProblem(root, target);
+  if (problem) return problem;
+  const dir = worktreeOn(root, target);
+  return unpushed(dir, target, sha) === 'more' ? notOnOrigin(dir, target) : null;
+}
+
 /**
  * forge none: merge the lane into the default branch with a merge commit, where that branch is checked out (§4.5 step 7).
- * With `sha`, that commit of the lane and no later one.
+ * With `sha`, that commit of the lane and no later one, and onto nothing but what it was proved with: origin's default
+ * branch, which has to be in it.
  */
 function localMerge(root, config, branch, sha) {
   const target = config.defaultBranch;
   if (branch === target) throw usage(`run the merge from the lane's branch, not ${target}`);
-  const problem = mergeProblem(root, config);
+  const problem = checkoutProblem(root, target);
   if (problem) throw usage(problem);
   const dir = worktreeOn(root, target);
   if (hasOrigin(dir)) {
     // Bring the default branch up to origin's first, or the push after the merge is refused.
-    git(dir, ['fetch', '-q', 'origin', target]);
+    const fetched = git(dir, ['fetch', '-q', 'origin', target]);
+    if (sha) {
+      if (fetched.status !== 0) throw new Error(`git fetch origin ${target}: ${fetched.stderr.trim()}`);
+      const left = unpushed(dir, target, sha);
+      if (left === 'more') throw usage(notOnOrigin(dir, target));
+      if (left === 'merge') git(dir, ['reset', '-q', '--keep', `refs/remotes/origin/${target}`]);
+    }
     const ff = git(dir, ['merge', '--ff-only', '-q', `origin/${target}`]);
     if (ff.status !== 0) throw new Error(`${target} in ${dir} has diverged from origin/${target}: ${(ff.stderr || ff.stdout).trim()}`);
+    if (sha && (unpushed(dir, target) || !inside(dir, 'HEAD', sha))) throw new Error(`origin/${target} has moved since ${sha.slice(0, 12)} was proved, and is not in it`);
   }
   const before = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
   const m = git(dir, ['merge', '--no-ff', '-m', `Merge branch '${branch}'`, sha ?? branch]);

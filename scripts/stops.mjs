@@ -206,7 +206,8 @@ function doneWhen(plan) {
 
 /**
  * What differs between two readings of a plan in what limits its lane (record 0007): its header lines, its
- * `## Done when`, and its steps with their `Paths:`. Its steps' number is part of what the lane may spend. As text.
+ * `## Done when`, and its steps with their `Paths:` and `Records:`, which say what files are the lane's. Its steps'
+ * number is part of what the lane may spend. As text.
  */
 export function contractChanges(before, after) {
   const keys = [...new Set([...Object.keys(before.header), ...Object.keys(after.header)])];
@@ -216,7 +217,11 @@ export function contractChanges(before, after) {
   if (doneWhen(before) !== doneWhen(after)) changes.push('its "## Done when"');
   const steps = (plan) => plan.steps.map((s) => s.k).join(',');
   if (steps(before) !== steps(after)) changes.push('its list of steps');
-  else for (const [i, s] of before.steps.entries()) if (s.fields.Paths !== after.steps[i].fields.Paths) changes.push(`step ${s.k}'s Paths`);
+  else {
+    for (const [i, s] of before.steps.entries()) {
+      for (const key of ['Paths', 'Records']) if (s.fields[key] !== after.steps[i].fields[key]) changes.push(`step ${s.k}'s ${key}`);
+    }
+  }
   return changes;
 }
 

@@ -1,7 +1,9 @@
 // Stands in for `gh` in the runner's tests, keeping what it was told in the folder FAKE_GH names. Its runs start late and
 // are red until the lane has a fix, or with a file `ci` there, but on a commit whose subject that pattern matches; with a
 // file `fail`, holding a number, that many readings of the pull requests fail; `refuse` refuses every merge, and
-// `kill-merge` ends the runner once, as soon as a pull request has merged.
+// `kill-merge` ends the runner once, as soon as a pull request has merged. With `queue` the default branch has a merge
+// queue, and with `down`, holding what is said, asking whether it has one fails. With `later` a merge is only taken for
+// later, as auto-merge, which with `keep` cannot be turned off.
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -18,7 +20,10 @@ const fail = (message) => {
   process.exit(1);
 };
 
-if (a === 'pr' && b === 'list') {
+if (a === 'api' && b === 'graphql') {
+  if (existsSync(at('down'))) fail(text(at('down')));
+  say({ data: { repository: { mergeQueue: existsSync(at('queue')) ? { id: 'MQ_1' } : null } } });
+} else if (a === 'pr' && b === 'list') {
   const fails = Number(text(at('fail')));
   if (fails > 0) {
     writeFileSync(at('fail'), String(fails - 1));
@@ -32,17 +37,26 @@ if (a === 'pr' && b === 'list') {
   appendFileSync(file('comments', args[0]), `${JSON.stringify({ body: readFileSync(has('--body-file'), 'utf8'), viewerDidAuthor: true })}\n`);
 } else if (a === 'pr' && b === 'view' && has('--json') === 'comments') {
   say({ comments: text(file('comments', args[0])).split('\n').filter(Boolean).map((l) => JSON.parse(l)) });
+} else if (a === 'pr' && b === 'view' && has('--json') === 'autoMergeRequest') {
+  say({ autoMergeRequest: existsSync(file('auto-merge', args[0])) ? { mergeMethod: 'MERGE' } : null });
 } else if (a === 'pr' && b === 'view') {
   const merged = text(file('merged', args[0]));
   say({ number: 1, state: 'OPEN', isDraft: !existsSync(file('ready', args[0])), mergeable: 'MERGEABLE', mergeCommit: null, url: `https://forge/pr/${args[0]}`, ...(merged && JSON.parse(merged)) });
 } else if (a === 'pr' && b === 'ready') {
   writeFileSync(file('ready', args[0]), '');
+} else if (a === 'pr' && b === 'merge' && args.includes('--disable-auto')) {
+  if (existsSync(at('keep'))) fail('Resource not accessible');
+  rmSync(file('auto-merge', args[0]));
 } else if (a === 'pr' && b === 'merge') {
   const [branch] = args;
   const head = git('ls-remote', 'origin', `refs/heads/${branch}`).split(/\s/)[0];
   if (existsSync(at('refuse'))) fail('the base branch policy prohibits the merge');
   if (!existsSync(file('ready', branch))) fail('Pull Request is still a draft');
   if (has('--match-head-commit') !== head) fail('Head branch was modified. Review and try the merge again.');
+  if (existsSync(at('later'))) {
+    writeFileSync(file('auto-merge', branch), '');
+    process.exit(0);
+  }
   git('fetch', '-q', 'origin');
   const parents = args.includes('--squash') ? [] : ['-p', head];
   const oid = git('commit-tree', `${head}^{tree}`, '-p', 'refs/remotes/origin/main', ...parents, '-m', `Merge pull request #1 from ${branch}`);

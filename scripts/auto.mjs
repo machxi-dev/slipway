@@ -8,17 +8,17 @@ import path from 'node:path';
 import { setImmediate as turn, setTimeout as sleep } from 'node:timers/promises';
 import { digestFiles, laneBranch, laneWorktree } from './config.mjs';
 import { digest } from './digest.mjs';
-import { forge, mergeProblem, mergedAs, openPullRequest, publishRelease } from './forge.mjs';
+import { forge, hasMergeQueue, mergeProblem, mergedAs, openPullRequest, publishRelease, stopAutoMerge } from './forge.mjs';
 import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile } from './git.mjs';
 import { generateLedger, laneStops, openLanes, setStatus } from './lane.mjs';
 import { notify } from './notify.mjs';
 import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
-import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, spent, tamperedLanes } from './queue.mjs';
+import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, shipSessionOf, spent, tamperedLanes } from './queue.mjs';
 import { notes, releasePart, shipProblems, tag, takenTags, versionFiles } from './release.mjs';
 import { runCommand } from './run.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles, notNamed, stopPathOf } from './stops.mjs';
-import { makeWorktree, removeWorktree } from './worktree.mjs';
+import { commitCheckout, makeWorktree, removeWorktree } from './worktree.mjs';
 
 /** How often a red gate or CI run is fixed forward before it stops the lane. */
 const MAX_FIXES = 2;
@@ -38,6 +38,9 @@ class Stop extends Error {
 
 /** Ends the whole run: a failure outside the lanes, which would meet the next lane too. */
 class RunEnd extends Error {}
+
+/** Leaves the lane for a moment: the config the runner obeys has changed, and the lane goes on from where it is under the new one. */
+class NewConfig extends Error {}
 
 // ---- git ---------------------------------------------------------------------------------------------------
 
@@ -299,7 +302,21 @@ async function takeUp(w) {
   if (cutOff && last.stage === 'open' && commitOf(dir, 'HEAD^') === base) base = headOf(w);
   await settle(w, base, { kind: unchecked?.kind });
   if (unchecked) log(w, { event: 'checked', left: printOf(dir) });
-  w.main = commitOf(dir, w.main);
+  readMain(w);
+}
+
+/**
+ * Take the default branch as origin had it at the last fetch for the lane's. The runner obeys the config there (record
+ * 0007), so one that is not what the lane was taken up under ends this try: nothing here is to be proved, or judged a
+ * reason to stop, by the old one.
+ */
+function readMain(w) {
+  w.main = commitOf(w.dir, `refs/remotes/origin/${w.config.defaultBranch}`);
+  let now = null;
+  try {
+    now = defaultConfig(w.run.root, w.config.defaultBranch);
+  } catch {} // the run reads it again, and says what is wrong with it
+  if (JSON.stringify(now) !== JSON.stringify(w.config)) throw new NewConfig(`the config on ${w.config.defaultBranch} has changed`);
 }
 
 /** Move the plan to `in progress`, and see to it that the lane has its pull request. */
@@ -484,7 +501,7 @@ async function bringIn(w, beforePush = () => {}) {
 /** Fetch, and see whether the default branch as it is now is in the lane. */
 async function hasDefault(w) {
   await outside(w.run, 'origin', () => fetchOrigin(w.dir));
-  w.main = commitOf(w.dir, `refs/remotes/origin/${w.config.defaultBranch}`);
+  readMain(w);
   return isIn(w.dir, w.main, 'HEAD');
 }
 
@@ -582,26 +599,47 @@ async function buildSteps(w) {
   if (fixesOwed(w, lines) > 0) throw new Stop('a fix-forward is made and not reviewed', { words });
 }
 
-/** The gate on the lane's head, its output in a file. Null when it is green, else { what, said, where, output }. */
-async function redGate(w, head) {
-  const { run, n, dir, config } = w;
-  if (ownEvents(run.root, n).some((e) => e.event === 'gate' && e.head === head)) return null;
+/** The green gate the log has for a commit; `alone`, one that ran on that commit and nothing beside it. */
+const greenGate = (w, head, alone) => ownEvents(w.run.root, w.n).findLast((e) => e.event === 'gate' && e.head === head && (!alone || e.alone));
+
+/**
+ * The gate on the lane's head, its output in a file. Null when it is green, else { what, said, where, output }. It runs
+ * in the lane's worktree or, `alone`, in a checkout of that commit made for it, where no green gate from the worktree
+ * counts.
+ */
+async function redGate(w, head, alone) {
+  const { run, n, config, branch } = w;
+  if (greenGate(w, head, alone)) return null;
   const file = path.join(commonDir(run.root), 'slipway', `gate-D${n}.log`);
   mkdirSync(path.dirname(file), { recursive: true });
-  w.out(`the gate, on ${head.slice(0, 12)}; its output is in ${file}`);
-  const started = Date.now();
-  const output = openSync(file, 'w');
+  const place = alone ? commitCheckout(run.root, config, n, head, { pluginRoot: run.pluginRoot, branch, log: w.out }) : { path: w.dir, drop() {} };
   let code;
+  let started;
   try {
-    code = await runCommand({ root: dir, config, name: 'gate', pluginRoot: run.pluginRoot, log: w.out, output });
+    await alive(run);
+    if (place.setup) throw new Stop(`lane.setup ended with exit code ${place.setup} in ${place.path}, the checkout of the commit to prove`);
+    const changed = alone ? dirtyFiles(place.path) : [];
+    if (changed.length) throw new Stop(`lane.setup or lane.copy changes files of the commit to prove, so its gate would prove another tree: ${changed.slice(0, 5).join(', ')}`);
+    w.out(`the gate, on ${head.slice(0, 12)}${alone ? ` in ${place.path}` : ''}; its output is in ${file}`);
+    started = Date.now();
+    const output = openSync(file, 'w');
+    try {
+      code = await runCommand({ root: place.path, config, name: 'gate', pluginRoot: run.pluginRoot, log: w.out, output, branch });
+    } finally {
+      closeSync(output);
+    }
   } finally {
-    closeSync(output);
+    try {
+      place.drop();
+    } catch (err) {
+      w.out(`${place.path} is left: ${plain(err.message)}`); // the next one there deletes it, or says that it cannot
+    }
   }
   await alive(run);
   const ms = Date.now() - started;
   w.out(`the gate is ${code === 0 ? 'green' : `red, exit code ${code}`}, ${duration(ms)}`);
   if (code === 0) {
-    log(w, { event: 'gate', head, ms });
+    log(w, { event: 'gate', head, ms, ...(alone ? { alone } : {}) });
     return null;
   }
   return { what: 'the gate', said: `\`slipway run gate\` ended with exit code ${code} on ${head}.`, where: `\`slipway/${path.basename(file)}\` in the clone's git directory, on the machine it ran on`, output: endOfFile(file, OUTPUT_TAIL) };
@@ -647,13 +685,13 @@ function onlyTheHead(w) {
   if (unwatched.length) throw new Stop(`git is told not to look at files in ${w.dir}, so its gate might prove another tree: ${unwatched.slice(0, 5).join(', ')}`, { decide: 'have git look at them again, with `git update-index --no-skip-worktree --no-assume-unchanged`.' });
 }
 
-/** The gate on the lane's head and, `withCi`, its CI run: { proof }, as the log's `proof` event has it, or { red }. */
-async function proofOf(w, head, withCi) {
-  let red = await redGate(w, head);
+/** The gate on the lane's head, `alone` as redGate has it, and, `ci`, its CI run: { proof }, as the log's `proof` event has it, or { red }. */
+async function proofOf(w, head, { ci, alone = false }) {
+  let red = await redGate(w, head, alone);
   let url = null;
-  if (!red && withCi) ({ red, url = null } = await ciRun(w, head));
+  if (!red && ci) ({ red, url = null } = await ciRun(w, head));
   if (red) return { red };
-  const { ms } = ownEvents(w.run.root, w.n).findLast((e) => e.event === 'gate' && e.head === head);
+  const { ms } = greenGate(w, head, alone);
   return { proof: { head, ms, ci: url ?? w.ci } };
 }
 
@@ -667,7 +705,7 @@ async function prove(w) {
     const head = headOf(w);
     const own = ownEvents(w.run.root, w.n);
     if (own.findLast((e) => e.event === 'proof')?.head === head) return;
-    const { red, proof } = await proofOf(w, head, w.ci === 'on');
+    const { red, proof } = await proofOf(w, head, { ci: w.ci === 'on' });
     if (proof) {
       log(w, { event: 'proof', ...proof });
       return;
@@ -703,28 +741,31 @@ const YOURSELF = 'Settle it on the lane\'s branch, or ship the lane yourself.';
 
 /**
  * Why the lane may not merge with nobody there, as text: what `slipway lane --stops` says of its branch on origin, and
- * what only a merge now needs. `shipped` are the files its ship commit changed, which no step has to name.
+ * what only a merge now needs. With a ship commit, `shipped` are the files it changed, which no step has to name, and
+ * `head` is the commit that would merge.
  */
-function reasonsToStop(w, shipped = []) {
+async function reasonsToStop(w, { shipped = [], head } = {}) {
   const { run, config, lane } = w;
   const { known, lanes } = openLanes(run.root, config, originBranches(run.root));
   const { stops } = laneStops(run.root, config, lane, { lanes, known });
   const plan = planAt(w);
   const missing = contractOf(plan).needs.filter((m) => !known.shipped.has(m));
   const bumped = versionFiles(config);
-  const main = mergeProblem(run.root, config);
+  const main = mergeProblem(run.root, config, head);
+  const queue = await outside(run, 'the forge', () => hasMergeQueue(run.root, config));
   return [
     ...stops.filter((s) => !shipped.some((f) => s === notNamed(f))),
     ...missing.map((m) => `it needs D${m}, which has not merged`),
     ...(bumped.length && !releasePart(plan) ? ['its plan has no "- Release:" line, which says what part of the version its ship bumps'] : []),
     ...bumped.filter((f) => stopPathOf(config, f)).map((f) => `${f}, which its ship changes, is on a stop path`),
     ...(main ? [main] : []),
+    ...(queue ? [`${config.defaultBranch} has a merge queue, which would merge it after the runner had stopped looking`] : []),
   ];
 }
 
 /** The lane's ship commit, made by a session that ends there: it cannot merge. */
 async function prepare(w) {
-  const why = reasonsToStop(w);
+  const why = await reasonsToStop(w);
   if (why.length) throw new Stop(`it is built and proved, and may not merge with nobody there: ${why.join('; ')}`, { decide: `each of these. ${YOURSELF}` });
   const base = headOf(w);
   w.out('a session prepares the ship commit');
@@ -736,10 +777,9 @@ async function prepare(w) {
 /** The lane's ship commit and the proved commit it has to be on, as the log's `prepared` event has them. */
 function shipCommit(w) {
   const own = ownEvents(w.run.root, w.n);
+  const began = shipSessionOf(w.run.root, own, headOf(w));
   const made = own.findLast((e) => e.event === 'merge' && e.stage === 'prepared');
-  if (made && commitOf(w.dir, made.head) && isIn(w.dir, made.head, 'HEAD')) return made;
-  // Its session's end was not seen: what it left is on the commit that session began on, or is found not to be.
-  const began = own.findLast((e) => e.event === 'session' && e.kind === 'ship');
+  if (!began && made && commitOf(w.dir, made.head) && isIn(w.dir, made.head, 'HEAD')) return made;
   if (!began) throw new Stop('it has a ship commit the runner did not make', { decide: 'whether to merge it. The ship is yours to finish.' });
   mark(w, 'prepared', { head: headOf(w), base: began.head });
   return { head: headOf(w), base: began.head };
@@ -758,7 +798,7 @@ async function ship(w) {
   if (w.ci !== 'off') w.skip = [];
   if (statusOf(w) !== 'shipped') await prepare(w);
   const made = shipCommit(w);
-  const problems = shipProblems(dir, config, { plan: planAt(w, made.head), base: made.base, head: made.head });
+  const problems = shipProblems(dir, config, { plan: planAt(w, made.base), base: made.base, head: made.head });
   if (problems.length) throw new Stop(`its ship commit ${short(made.head)} may not merge with nobody there: ${problems.join('; ')}`, { decide: 'whether that commit is right. The ship is yours to finish.' });
   const files = changedPaths(dir, made.base, made.head) ?? [];
 
@@ -778,13 +818,13 @@ async function ship(w) {
     const strange = above.find(([, , second]) => !second || !isIn(dir, second, w.main));
     if (strange) throw new Stop(`${short(strange[0])} is on top of its ship commit, and is no merge of ${config.defaultBranch}`, { decide: 'whether it belongs there. The ship is yours to finish.' });
     if (proof?.head !== head) {
-      const { red, proof: green } = await proofOf(w, head, w.ci !== 'off');
+      const { red, proof: green } = await proofOf(w, head, { ci: w.ci !== 'off', alone: true });
       if (red) throw redStop(w, red, `${red.what} is red on its ship commit`, `what makes it red. ${YOURSELF}`);
       proof = green;
       // It took its time, in which the default branch may have moved.
       continue;
     }
-    const why = reasonsToStop(w, files);
+    const why = await reasonsToStop(w, { shipped: files, head });
     if (why.length) throw new Stop(`its ship commit is proved, and may not merge with nobody there: ${why.join('; ')}`, { decide: `each of these. ${YOURSELF}` });
     const taken = await outside(run, 'origin', () => takenTags(dir, config, n, head));
     if (taken.length) throw new Stop(`the tag ${taken.join(' and ')} is there already, and a tag is never moved`, { decide: 'which version this lane is. The ship is yours to finish.' });
@@ -796,6 +836,9 @@ async function ship(w) {
       told = head;
     }
 
+    // Marked ready with auto-merge on, the forge would merge it by itself, now or once this has stopped.
+    const autoMergeOff = () => outside(run, 'the forge', () => stopAutoMerge(run.root, config, branch));
+    if (!(await autoMergeOff())) throw new Stop('auto-merge is on for its pull request, and could not be turned off', { decide: 'turn it off on the forge, or let it merge there: the tag is then yours to make.' });
     mark(w, 'merging', { head });
     let answer = 'it was asked to, and did not';
     try {
@@ -806,12 +849,19 @@ async function ship(w) {
       if (err instanceof RunEnd) throw err;
       answer = err.message;
     }
-    const merged = await outside(run, 'the forge', () => mergedAs(run.root, config, branch, head));
+    const read = () => outside(run, 'the forge', () => mergedAs(run.root, config, branch, head));
+    let merged = await read();
+    let left = '';
+    if (!merged && refused) {
+      // A forge may have taken the merge for later: that must not come after this stop. It may have come before it.
+      if (!(await autoMergeOff())) left = '; auto-merge is on for its pull request and could not be turned off, so the forge may still merge it';
+      merged = await read();
+    }
     if (merged) {
       mark(w, 'merged', { head, ...merged });
       break;
     }
-    if (refused) throw new Stop(`its ship commit is proved, and could not be merged: ${plain(answer)}`, { decide: 'what keeps it from merging.' });
+    if (refused) throw new Stop(`its ship commit is proved, and could not be merged: ${plain(answer)}${left}`, { decide: 'what keeps it from merging.' });
     refused = true;
     await pause(run, run.retryMs);
   }
@@ -900,7 +950,8 @@ async function halfMerged(run, config) {
  */
 async function runLane(run, lane, config) {
   const w = laneWork(run, lane, config);
-  let shipping = false;
+  // One with a ship commit has nothing left to build: whoever takes it over ships it.
+  let shipping = statusWord(lane.plan.header.Status) === 'shipped';
   try {
     await takeUp(w);
     const built = statusOf(w) === 'shipped';
@@ -916,7 +967,7 @@ async function runLane(run, lane, config) {
   } catch (err) {
     if (shipping && err instanceof Stop) err.more.ship = true;
     // For the log's `stop`: what is there now is not the operator's, and what differs from it later is.
-    if (w.ours && !(err instanceof RunEnd)) {
+    if (w.ours && !(err instanceof RunEnd) && !(err instanceof NewConfig)) {
       try {
         err.left = printOf(w.dir);
       } catch {} // the stop itself matters more
@@ -1105,6 +1156,7 @@ export async function runAuto(root, { named = [], max = Infinity, pluginRoot, ou
     const half = await halfMerged(run, config);
     const rest = named.filter((n) => !half.some(({ w }) => w.n === n));
     let queue = named.length && !rest.length ? [] : runQueue(root, config, { named: rest, began, branches });
+    const reread = () => laneQueue(root, config, { named, began, branches }).filter((l) => !named.length || named.includes(l.n));
     const taken = new Map();
     let failed = false;
     let ended;
@@ -1131,6 +1183,13 @@ export async function runAuto(root, { named = [], max = Infinity, pluginRoot, ou
           taken.set(lane.n, 'ready');
         } catch (err) {
           if (err instanceof RunEnd) throw err;
+          if (err instanceof NewConfig) {
+            out(`D${lane.n}: ${plain(err.message)}; it is taken up again under the new one`);
+            taken.delete(lane.n);
+            ({ branches, config } = await fetched());
+            queue = reread();
+            continue;
+          }
           // A run told to end still logs why the lane stopped. An error may be the signal's own doing, as in a child it ended.
           if (!(err instanceof Stop)) await alive(run);
           const head = commitOf(root, `refs/remotes/origin/${lane.branch}`) ?? lane.head;
@@ -1142,16 +1201,18 @@ export async function runAuto(root, { named = [], max = Infinity, pluginRoot, ou
         const last = readLog(root).findLast((e) => e.lane === lane.n);
         if (['proof', 'stop'].includes(last.event)) await tell(run, config, lane, last);
         ({ branches, config } = await fetched());
-        queue = laneQueue(root, config, { named, began, branches }).filter((l) => !named.length || named.includes(l.n));
+        queue = reread();
       }
     } catch (err) {
       failed = true;
       ended = plain(err.message);
       try {
-        queue = laneQueue(root, config, { named, began, branches: originBranches(root) }).filter((l) => !named.length || named.includes(l.n));
+        branches = originBranches(root);
+        queue = reread();
       } catch {} // the queue as it was last read
     }
-    const text = summary(run, { queue, taken, ended, began });
+    // An error of git's or the forge's may stand in it, with an address and what that holds.
+    const text = masked(summary(run, { queue, taken, ended, began }), run.env);
     out(text);
     await send(run, config, 'finished', text);
     return failed ? 1 : 0;

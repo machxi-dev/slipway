@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 import { SHIPPED_HEADER, setRow, shippedLine } from './ledger.mjs';
-import { removeWorktree, rmdirCommand } from './worktree.mjs';
+import { commitCheckout, removeWorktree, rmdirCommand } from './worktree.mjs';
 
 function ready(t, lane) {
   const repo = tempRepo(t, 'shop');
@@ -42,6 +42,38 @@ test('a lane worktree is made beside the repository, gets lane.copy, and runs la
   writeFileSync(path.join(wt, 'setup.txt'), 'kept');
   assert.equal(slipway(repo, ['worktree', 'D3']).code, 0);
   assert.equal(readFileSync(path.join(wt, 'setup.txt'), 'utf8'), 'kept');
+});
+
+test('a commit gets a checkout of its own, with lane.copy and lane.setup and nothing else of the lane’s worktree', (t) => {
+  const repo = ready(t, { copy: ['.env'], setup: 'node -e "require(\'fs\').writeFileSync(\'setup.txt\', process.env.SLIPWAY_LANE + \' \' + process.env.SLIPWAY_BRANCH)"' });
+  writeFileSync(path.join(repo, '.env'), 'SECRET=1\n');
+  assert.equal(slipway(repo, ['worktree', 'D3']).code, 0);
+  const wt = path.join(path.dirname(repo), 'shop-D3');
+  mkdirSync(path.join(wt, 'nested'));
+  writeFileSync(path.join(wt, 'nested', '.env'), 'hidden\n');
+  const sha = git(wt, 'rev-parse', 'HEAD');
+  const checkout = () => commitCheckout(repo, loadConfig(repo), 3, sha, { pluginRoot: 'x', branch: 'lane/D3' });
+  const place = checkout();
+  assert.equal(place.path, `${wt}-gate`);
+  assert.equal(place.setup, 0);
+  assert.equal(git(place.path, 'rev-parse', 'HEAD'), sha);
+  assert.equal(git(place.path, 'branch', '--show-current'), '');
+  assert.equal(readFileSync(path.join(place.path, '.env'), 'utf8'), 'SECRET=1\n');
+  assert.equal(readFileSync(path.join(place.path, 'setup.txt'), 'utf8'), 'd3 lane/D3');
+  assert.equal(existsSync(path.join(place.path, 'nested')), false);
+  // One left by a run that was cut off is not used again, whatever is in it; nor is its folder when git alone lost it.
+  writeFileSync(path.join(place.path, 'left.txt'), 'x\n');
+  const again = checkout();
+  assert.equal(existsSync(path.join(again.path, 'left.txt')), false);
+  rmSync(again.path, { recursive: true, force: true });
+  checkout().drop();
+  assert.equal(existsSync(place.path), false);
+  assert.doesNotMatch(git(repo, 'worktree', 'list'), /-gate/);
+  // Anything else there is not the runner's to delete.
+  mkdirSync(place.path);
+  writeFileSync(path.join(place.path, 'mine.txt'), 'mine\n');
+  assert.throws(checkout, /shop-D3-gate is where the gate's own checkout goes, and is something else; move it aside/);
+  assert.equal(readFileSync(path.join(place.path, 'mine.txt'), 'utf8'), 'mine\n');
 });
 
 test('a worktree on another branch is refused; an existing branch is checked out', (t) => {

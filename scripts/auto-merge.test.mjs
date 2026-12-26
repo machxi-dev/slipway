@@ -188,4 +188,118 @@ test('forge none merges the proved commit locally', async (t) => {
   stopped(z, /has uncommitted changes on main/, main);
   assert.deepEqual(z.prompts(), BUILT.slice(0, 1));
   assert.equal(read(z.repo, 'src/shared.txt'), 'mine\n');
+
+  // Nor does one with a commit that is not on origin, which the merge would publish.
+  git(z.repo, 'commit', '-qam', 'mine');
+  assert.equal(await z.run({ named: [2] }), 0);
+  assert.match(z.events('stop').at(-1).reason, /main in .* has commits that are not on origin/);
+  assert.equal(z.main(), main);
+  assert.deepEqual(z.prompts(), BUILT.slice(0, 1));
+});
+
+test("what the lane's worktree hides does not prove the ship commit", async (t) => {
+  const y = yard(t);
+  y.lane(2, toMerge);
+  y.red(1);
+  // The gate is green with this file there, which git does not show.
+  writeFileSync(path.join(y.repo, '.git', 'info', 'exclude'), 'fix1.txt\n');
+  y.acts({ 0: { dirty: 'src/d2/fix1.txt' } });
+  const main = y.main();
+  assert.equal(await y.run(), 0);
+  stopped(y, /^the gate is red on its ship commit$/, main);
+  const [first, second, ...more] = y.gates();
+  assert.deepEqual(more, []);
+  assert.equal(path.basename(first.cwd), 'repo-D2');
+  assert.equal(path.basename(second.cwd), 'repo-D2-gate');
+  assert.equal(existsSync(`${y.dir(2)}-gate`), false);
+  assert.equal(git(y.repo, 'worktree', 'list').split('\n').length, 2);
+});
+
+test('a ship commit counts as the runner’s when it was cut off before it had logged it', async (t) => {
+  const y = yard(t);
+  y.lane(2, toMerge);
+  y.acts({ 1: { kill: 'push' } });
+  assert.notEqual(slipway(y.repo, ['auto'], { env: y.env }).code, 0);
+  assert.deepEqual(y.stages(2), []);
+  assert.equal(y.subjects(2)[0], 'chore(ship): D2 — Lane 2');
+  assert.equal(await y.run(), 0);
+  assert.deepEqual(y.stages(2), ['prepared', 'proved', 'merging', 'merged', 'tagged', 'cleaned', 'closed'], y.out.join('\n'));
+  assert.deepEqual(y.prompts(), BUILT);
+
+  // The limits that were not checked at that session's end are checked now.
+  const z = yard(t);
+  z.lane(2, toMerge);
+  z.acts({ 1: { kill: 'push', edit: [['docs/plan/D2.md', '- Records: none', '- Records: [0001](../adr/0001-x.md)']] } });
+  const main = z.main();
+  assert.notEqual(slipway(z.repo, ['auto'], { env: z.env }).code, 0);
+  assert.equal(await z.run(), 0);
+  stopped(z, /"- Records:" line/, main);
+});
+
+test('a ship commit the operator made after a stop is theirs to merge', async (t) => {
+  const y = yard(t);
+  y.lane(2, toMerge);
+  y.acts({ 1: { blocked: true } });
+  const main = y.main();
+  assert.equal(await y.run(), 0);
+  stopped(y, /its ship session made no ship commit/, main);
+  assert.equal(slipway(y.dir(2), ['ledger', 'ship', 'D2']).code, 0);
+  git(y.dir(2), 'commit', '-qam', 'chore(ship): D2 — mine');
+  git(y.dir(2), 'push', '-q', 'origin', 'HEAD');
+  assert.equal(await y.run({ named: [2] }), 0);
+  assert.equal(y.main(), main);
+  assert.deepEqual(y.stages(2), []);
+  assert.deepEqual(y.prompts(), BUILT);
+});
+
+test('a config that changes on the default branch is the one the lane goes on under', async (t) => {
+  const y = yard(t);
+  y.lane(2, toMerge);
+  const config = JSON.parse(read(y.repo, 'slipway.config.json'));
+  y.moveMain({ 'slipway.config.json': `${JSON.stringify({ ...config, auto: { ...config.auto, stopPaths: ['src/d2/**'] } }, null, 2)}\n` });
+  assert.equal(await y.run(), 0);
+  assert.match(y.out.join('\n'), /D2: the config on main has changed; it is taken up again under the new one/);
+  stopped(y, /src\/d2\/step1\.txt is changed, and is in src\/d2\/\*\*, a stop path/, y.main());
+  assert.deepEqual(y.prompts(), BUILT);
+  assert.equal(git(y.repo, 'log', '-1', '--format=%s', y.main()), 'meanwhile');
+});
+
+test('a merge the forge would make later is not left to it', async (t) => {
+  const off = { forge: 'github', config: { ci: { default: 'off', main: 'off' } } };
+  // A merge queue: told before a ship commit is made.
+  const y = yard(t, off);
+  y.lane(2, toMerge);
+  y.forge();
+  writeFileSync(path.join(y.parent, 'queue'), '');
+  let main = y.main();
+  assert.equal(await y.run(), 0);
+  stopped(y, /main has a merge queue/, main);
+  assert.deepEqual(y.prompts(), BUILT.slice(0, 1));
+
+  // Auto-merge, which the forge turned on in place of merging: off again before the lane is told as stopped.
+  const z = yard(t, off);
+  z.lane(2, toMerge);
+  z.forge();
+  writeFileSync(path.join(z.parent, 'later'), '');
+  main = z.main();
+  assert.equal(await z.run(), 0);
+  stopped(z, /its ship commit is proved, and could not be merged: it was asked to, and did not$/, main);
+  assert.equal(existsSync(path.join(z.parent, 'auto-merge-lane-D2')), false);
+
+  // And where it cannot be turned off, the lane says so.
+  writeFileSync(path.join(z.parent, 'keep'), '');
+  assert.equal(await z.run({ named: [2] }), 0);
+  assert.match(z.events('stop').at(-1).reason, /auto-merge is on for its pull request, and could not be turned off/);
+  assert.equal(z.main(), main);
+});
+
+test('the summary holds no secret an error text carried', async (t) => {
+  const y = yard(t, { forge: 'github', config: { ci: { default: 'off', main: 'off' } } });
+  y.lane(2, toMerge);
+  y.forge();
+  writeFileSync(path.join(y.parent, 'down'), 'HTTP 401 for s3cret-of-mine at https://me:pass-word@forge/x');
+  assert.equal(await y.run({ env: { ...process.env, ...y.env, FORGE_TOKEN: 's3cret-of-mine' } }), 1);
+  const [end] = y.notices('finished');
+  assert.match(end.text, /the forge could not be reached: .*HTTP 401 for /);
+  assert.doesNotMatch(end.text, /s3cret|pass-word/);
 });

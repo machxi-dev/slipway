@@ -30,7 +30,7 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
  *   with `words`, what a fix or review session said last;
  * - `checked`, the lane's limits seen to be as they were before its last session: { left };
  * - `fit`, a plan judged to fit still: { main }, the default branch's commit it was judged against;
- * - `gate`, a green gate alone: { head, ms };
+ * - `gate`, a green gate alone: { head, ms }, with `alone` where it ran in a checkout of that commit and nothing beside it;
  * - `proof`, a green gate, with CI where the lane has it: { head, ms, ci };
  * - `stop`: { head, reason, decide, left }, with `words`, what a session said, `red`, the red command's { said, where,
  *   output }, `security`, the review comments' lines that told of a finding, `limits`, that it was for what limits the
@@ -41,7 +41,7 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
  *   `prepared`, the ship commit a session has pushed, with `base`, the proved commit it is on; `caught-up`, the default
  *   branch merged in on top of it; `proved`, its proof told on the pull request; `merging`, before the forge is asked;
  *   `merged`, with { commit, url }; then `tagged`, `released` and `cleaned`, each once done; and `closed`, the end. The
- *   first two alone say that a ship commit is the runner's. Where one from `merging` on ends the lane's log, a run was
+ *   first two say that a ship commit is the runner's; before `prepared`, shipSessionOf reads it from the session. Where one from `merging` on ends the lane's log, a run was
  *   cut off in a merge.
  *
  * `head` is the lane branch's commit on origin. A line that is no event, as one cut short by a crash, is skipped, and so
@@ -154,8 +154,23 @@ export function defaultConfig(root, branch = remoteHead(root)) {
   return config;
 }
 
+/**
+ * The start of the ship session that made the commit `head`, where the runner was cut off before it could log the commit
+ * as `prepared`: the lane's last session, on that commit's one parent. Null where another made it, as the operator: after
+ * a stop on an earlier commit, or later than the session is known to have ended. `own` are the lane's events.
+ */
+export function shipSessionOf(root, own, head) {
+  const i = own.findLastIndex((e) => e.event === 'session');
+  if (own[i]?.kind !== 'ship') return null;
+  const later = own.slice(i + 1);
+  if (later.some((e) => (e.event === 'merge' && e.stage === 'prepared') || (e.event === 'stop' && e.head !== head))) return null;
+  const [parents, committed] = execFileSync('git', ['log', '-1', '--format=%P%n%ct', head], { cwd: root, encoding: 'utf8' }).split('\n');
+  const end = later.find((e) => e.event === 'session-end');
+  return parents === own[i].head && !(end && Number(committed) * 1000 > Date.parse(end.at)) ? own[i] : null;
+}
+
 /** Where a lane stands, as { state, why, waitsFor, logged }: see laneQueue. */
-function standing({ lane, known, events, head, named, began }) {
+function standing({ root, lane, known, events, head, named, began }) {
   const { n, plan, status, branch } = lane;
   const contract = contractOf(plan);
   const at = (state, why = [], { waitsFor = [], logged = false } = {}) => ({ state, why, waitsFor, logged });
@@ -170,8 +185,8 @@ function standing({ lane, known, events, head, named, began }) {
 
   const own = events.filter((e) => e.lane === n && e.event !== 'told');
   const last = own.at(-1);
-  const runners = contract.autonomy === 'to-merge' && own.some((e) => e.event === 'merge' && e.head === head);
-  const shipped = status === 'shipped' && !runners;
+  const runners = () => contract.autonomy === 'to-merge' && (own.some((e) => e.event === 'merge' && e.head === head) || shipSessionOf(root, own, head) !== null);
+  const shipped = status === 'shipped' && !runners();
   // What came after a stop, as a run that named the lane, has taken its place. A branch that moved is an answer to any
   // stop but a security finding's, which only the operator's word releases: anyone's push moves a branch.
   const holds = last?.event === 'stop' && (last.head === head || (last.security?.length > 0 && !shipped));
@@ -209,7 +224,7 @@ export function laneQueue(root, config, { named = [], events = readLog(root), be
     .filter((lane) => lane.claims.length > 1 || ['planned', 'in progress', 'shipped'].includes(lane.status))
     .map((lane) => {
       const head = execFileSync('git', ['rev-parse', '--verify', lane.ref], { cwd: root, encoding: 'utf8' }).trim();
-      const stand = standing({ lane, known, events, head, named, began });
+      const stand = standing({ root, lane, known, events, head, named, began });
       // After the ship commit the check would name that commit's own files (§4.2).
       const read = stand.state !== 'off' && lane.status !== 'shipped';
       const { stops, warnings } = read ? laneStops(root, config, lane, { lanes, known }) : { stops: [], warnings: [] };

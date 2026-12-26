@@ -43,6 +43,8 @@ test("what limits a lane is its plan's header, its definition of done, its steps
     ['- [ ] By hand: look at it', '<!-- - [ ] By hand: look at it -->', 'its "## Done when"'],
     ['- [ ] By hand', '- [x] By hand', 'its "## Done when"'],
     ['`lib/**`', '`**`', "step 1's Paths"],
+    ['- Records: [0004](../adr/0004-y.md)', '- Records: [0002](../adr/0002-z.md)', "step 2's Records"],
+    ['- Done when: a test\n', '- Done when: a test\n- Records: [0002](../adr/0002-z.md)\n', "step 1's Records"],
     ['### 2. Two', '### 3. Two', 'its list of steps'],
     [/$/, '\n### 3. Three\n\n- [ ] Built\n- Paths: `x`\n', 'its list of steps'],
   ]) {

@@ -97,6 +97,21 @@ export function supersededFiles(text) {
   return [...line.matchAll(/\]\(([^)\s]+\.md)\)/g)].map((m) => path.basename(m[1]));
 }
 
+/**
+ * What accepting the proposed record `file` makes of the records folder, as [[file, text]]: the record itself and each
+ * parent it supersedes, as acceptRecord writes them. `read` gives a record's text, or null.
+ */
+export function acceptedTexts(file, read) {
+  const text = read(file);
+  if (text === null || statusOf(text) !== 'proposed') return [];
+  const by = `superseded by ${link({ file, number: NUMBERED.exec(file)?.[2] ?? null })}`;
+  const parents = supersededFiles(text).flatMap((f) => {
+    const parent = read(f);
+    return parent !== null && STATUS_LINE.test(parent) ? [[f, withStatus(parent, by)]] : [];
+  });
+  return [[file, withStatus(text, 'accepted')], ...parents];
+}
+
 /** The records a `superseded by` Status line links, as file names: the record's successors. */
 export function supersedingFiles(text) {
   const line = STATUS_LINE.exec(text)?.[1]?.trim() ?? '';

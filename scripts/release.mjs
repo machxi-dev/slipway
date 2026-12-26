@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestFiles, releaseTag, releaseTitle } from './config.mjs';
+import { SHIPPED_HEADER, readRows, setRow } from './ledger.mjs';
 import { RELEASE_PARTS, headerValue, linkedRecords, planName } from './plan.mjs';
-import { today } from './records.mjs';
+import { acceptedTexts, today } from './records.mjs';
 
 export const CHANGELOG = 'CHANGELOG.md';
 const PLUGIN_MANIFEST = '.claude-plugin/plugin.json';
@@ -98,9 +99,11 @@ export const versionFiles = (config) => (config.release ? [config.release.versio
 
 /**
  * What is wrong with a ship commit that a script merges with nobody there (record 0007), as text. It is the one commit
- * on `base`, the commit that was proved. It changes only the lane's documents, which are the ledger, the lane's plan, the
- * records it links with their index and what `slipway digest` writes; the changelog; and each version file, which holds
- * what it held with the version bumped as the plan says, and nothing else.
+ * on `base`, the commit that was proved, and `plan` is the lane's plan there, since the one in the commit is the
+ * session's own. It changes only the lane's documents, which are the ledger, the lane's plan, the records' index and what
+ * `slipway digest` writes; the changelog; and three kinds of file that have to hold exactly what a ship makes of them:
+ * SHIPPED.md, which gains the lane's row; a proposed record the plan links, which is accepted, with those it supersedes;
+ * and each version file, its version bumped as the plan says.
  */
 export function shipProblems(root, config, { plan, base, head }) {
   const parents = git(root, ['rev-list', '--parents', '-n', '1', head]).stdout.trim().split(' ').slice(1);
@@ -110,10 +113,16 @@ export function shipProblems(root, config, { plan, base, head }) {
 
   const plans = plainPath(config.docs.plans);
   const records = plainPath(config.docs.records);
+  const [was, is] = [reader(root, base), reader(root, head)];
   const links = [plan.header.Records, ...plan.steps.map((s) => s.fields.Records)].flatMap((r) => linkedRecords(r));
+  const inRecords = (f) => path.posix.join(records, f);
+  const accepted = new Map(links.flatMap((f) => acceptedTexts(f, (x) => was(inRecords(x)))).map(([f, text]) => [inRecords(f), text]));
+  const shippedFile = path.posix.join(plans, 'SHIPPED.md');
   const documents = [
-    ...['README.md', 'SHIPPED.md', 'ROADMAP.md', planName(plan.n)].map((f) => path.posix.join(plans, f)),
-    ...['README.md', ...links].map((f) => path.posix.join(records, f)),
+    ...['README.md', 'ROADMAP.md', planName(plan.n)].map((f) => path.posix.join(plans, f)),
+    shippedFile,
+    inRecords('README.md'),
+    ...accepted.keys(),
     ...digestFiles(config).map(plainPath),
   ];
   const versions = versionFiles(config);
@@ -125,10 +134,16 @@ export function shipProblems(root, config, { plan, base, head }) {
     if (![...documents, CHANGELOG, ...versions].includes(file)) problems.push(`it changes ${file}, which is no file of a ship`);
     // A link in a document's place would make a later write to it land elsewhere.
     else if (!(change === 'M' && before === after) && !(change === 'A' && after === '100644')) problems.push(`it does more to ${file} than change its text`);
+    else if (accepted.has(file) && is(file) !== accepted.get(file)) problems.push(`it does more to ${file} than change its Status as accepting a record does`);
   }
+  // Every other lane's needs are read from these rows.
+  const [rowsBefore, rowsAfter] = [was(shippedFile) ?? '', is(shippedFile) ?? ''];
+  const row = readRows(rowsAfter, SHIPPED_HEADER).find((r) => r.n === plan.n);
+  const had = readRows(rowsBefore, SHIPPED_HEADER).some((r) => r.n === plan.n);
+  const gained = row && !had && setRow(rowsBefore, { n: plan.n }, SHIPPED_HEADER, () => rowsAfter.split('\n')[row.line]) === rowsAfter;
+  if (!gained) problems.push(`${shippedFile} is not what it was with one row more, D${plan.n}'s`);
   if (!versions.length) return problems;
 
-  const [was, is] = [reader(root, base), reader(root, head)];
   const from = readVersion(was(versions[0]) ?? '');
   const part = releasePart(plan);
   if (!from || !part) return [...problems, from ? 'its plan does not say which part of the version it bumps' : `${versions[0]} held no version`];
