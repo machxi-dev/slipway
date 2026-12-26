@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { normalize } from './config.mjs';
@@ -61,7 +61,19 @@ test("a session gets the plugin's own folder, the allow list and nobody to promp
   assert.ok(!args.some((a) => a.includes('/slipway:build')));
   assert.ok(cwd.includes('slipway-claude-'));
 
-  const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--disallowedTools'));
+  // None of the operator's MCP servers, whose tools no list here names.
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.ok(!args.includes('--mcp-config'));
+  // A folder of its own for what belongs outside the checkout, gone once the session is over.
+  const files = after('--add-dir');
+  assert.match(path.basename(files), /^slipway-files-/);
+  assert.ok(after('--append-system-prompt').includes(files));
+  assert.equal(existsSync(files), false);
+
+  // Each list is one value, between two flags.
+  assert.equal(args.indexOf('--disallowedTools') - args.indexOf('--allowedTools'), 2);
+  assert.equal(args.length - args.indexOf('--disallowedTools'), 2);
+  const allowed = after('--allowedTools').split(',');
   for (const c of ['slipway', 'git', 'node', 'npm', 'gh pr view', 'gh run view', 'pnpm', 'gh api']) {
     assert.ok(allowed.includes(`Bash(${c})`) && allowed.includes(`Bash(${c} *)`), c);
   }
@@ -79,27 +91,57 @@ test("a session gets the plugin's own folder, the allow list and nobody to promp
 });
 
 test('merging, marking ready and tagging are denied to a session', async (t) => {
-  const { seen } = await run(t, { events: [result()] }, { list: sessionList(config({ allow: ['gh', 'gh api'] })) });
+  const { seen } = await run(t, { events: [result()] }, { list: sessionList(config({ allow: ['gh api', 'glab api'] })) });
   const { args } = seen();
-  const denied = args.slice(args.indexOf('--disallowedTools') + 1);
+  const denied = args[args.indexOf('--disallowedTools') + 1].split(',');
   assert.ok(denied.includes('PowerShell'));
-  /** A rule's match, as Claude Code reads one: `*` is any text. */
-  const holds = (command) =>
-    denied.some((r) => {
+  /** A rule's match as Claude Code's documentation has it, `*` any text; its own matcher is not run here. */
+  const holdsIn = (list) => (command) =>
+    list.some((r) => {
       const m = /^Bash\((.*)\)$/s.exec(r);
       return m && new RegExp(`^${m[1].split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(command);
     });
+  const holds = holdsIn(denied);
   for (const c of [
     ...['slipway forge merge', 'slipway forge merge --branch lane/D1', 'slipway forge ready', 'slipway tag D1 --head abc', 'slipway auto', 'slipway auto D2'],
-    ...['gh pr merge', 'gh pr merge 3 --merge', 'gh pr ready', 'gh pr ready 3', 'gh release create v1', 'git tag v1', 'git -C ../x tag v1', 'npm version patch'],
-    ...['git push origin --tags', 'git push origin refs/tags/v1', 'git push --follow-tags', 'node bin/slipway tag D1', 'node /p/bin/slipway forge merge'],
-    ...['gh api -X PUT repos/o/r/pulls/3/merge', 'gh api graphql -f query=markPullRequestReadyForReview', 'gh api repos/o/r/git/refs -f ref=refs/tags/v1'],
+    ...['node bin/slipway tag D1', 'node /p/bin/slipway forge merge', 'node bin/slipway forge ready', 'npm version patch', 'npm --prefix x version patch'],
+    // Tags with git, as they stand and behind git's own options.
+    ...['git tag v1', 'git -C ../x tag v1', 'git --no-pager tag v1', 'git --git-dir=.git tag v1', 'git -c a.b=c tag -a v1 -m x', 'git -c alias.t=tag t v1', 'git config alias.t tag'],
+    ...['git push origin --tags', 'git push --follow-tags', 'git push origin tag v1', 'git push origin refs/tags/v1', 'git push origin HEAD:refs/tags/v1', 'git push origin tags/v1'],
+    ...['git -C . push --tags', 'git -C . push origin tag v1', 'git -C . push origin HEAD:refs/tags/v1', 'git send-pack origin HEAD:refs/tags/v1'],
+    ...['git update-ref refs/tags/v1 HEAD', 'git --no-pager update-ref refs/tags/v1 HEAD', 'git -C . update-ref --stdin', 'git symbolic-ref refs/tags/v1 refs/heads/x'],
+    ...['git fetch . HEAD:refs/tags/v1', 'git -C . fetch origin +refs/heads/x:refs/tags/v1', 'git pull . HEAD:refs/tags/v1'],
+    // The forge's own commands, their options in any place.
+    ...['gh pr merge', 'gh pr merge 3 --merge', 'gh -R o/r pr merge 3', 'gh pr -R o/r merge 3', 'gh -R o/r pr -R o/r merge', 'gh pr ready', 'gh -R o/r pr ready 3', 'gh pr -R o/r ready 3'],
+    ...['gh release create v1', 'gh release new v1', 'gh release edit v1', 'gh -R o/r release create v1', 'gh release -R o/r edit v1', "gh alias set m 'pr merge'"],
+    ...['glab mr merge 3', 'glab mr accept 3', 'glab -R o/r mr merge 3', 'glab mr update 3 --ready', 'glab release create v1'],
+    // The forge's API.
+    ...['gh api -X PUT repos/o/r/pulls/3/merge', 'gh api repos/o/r/merges -f base=main', 'gh api repos/o/r/git/refs -f ref=refs/tags/v1', 'gh api repos/o/r/releases -f tag_name=v1'],
+    ...['mergePullRequest', 'enablePullRequestAutoMerge', 'enqueuePullRequest', 'markPullRequestReadyForReview', 'createRef', 'updateRefs', 'createRelease', 'createCommitOnBranch'].map((m) => `gh api graphql -f query=mutation{${m}}`),
+    ...['gh api graphql --input q.json', 'gh api graphql -F query=@q.graphql', 'gh api -X PUT repos/o/r/contents/a.txt -f content=x', 'gh api repos/o/r/contents/a.txt --method=DELETE'],
+    'glab api -X PUT projects/1/merge_requests/3/merge',
   ]) {
     assert.ok(holds(c), c);
   }
-  for (const c of ['slipway run gate', 'slipway forge run --wait', 'git push origin lane/D1', 'git merge origin/main', 'git commit -F msg.txt', 'gh pr view 3', 'gh api repos/o/r', 'npm test']) {
-    assert.ok(!holds(c), c);
+  const harmless = [
+    ...['slipway run gate', 'slipway forge run --wait', 'slipway forge comment --body-file c.md', 'node --test', 'npm test', 'npm ci'],
+    ...['git push -u origin lane/D1', 'git merge origin/main', 'git commit -F msg.txt', 'git commit -m "read the tag first"', 'git -C ../x status', 'git --no-pager log -3', 'git -C ../x commit -F m.txt'],
+    ...['git fetch origin', 'git fetch --tags origin', 'git show v1', 'git config user.name'],
+    ...['gh pr view 3', 'gh pr list', 'gh release view v1', 'gh api repos/o/r', 'gh api repos/o/r/contents/a.txt', 'gh api graphql -f query=viewer'],
+  ];
+  for (const c of harmless) assert.ok(!holds(c), c);
+
+  // With no forge the guard lets the ship's own merge and push through, so here the list is what holds a session.
+  const none = holdsIn(sessionList(normalize({ version: 1, tagPrefix: 'x', forge: 'none', commands: { check: 'c', 'step-check': 's', gate: 'g' } })).deny);
+  for (const c of [
+    ...['git merge --no-ff lane/D1', 'git merge -m x --no-ff lane/D1', 'git -C ../x merge --no-ff lane/D1', 'git --git-dir=../x/.git merge lane/D1 --no-ff'],
+    ...['git push', 'git push origin', 'git push origin main', 'git push -u origin main', 'git push origin main lane/D1', 'git push origin main:main', 'git push origin HEAD', 'git push origin @'],
+    ...['git push origin refs/heads/main', 'git push --all', 'git push origin --branches', 'git push origin :', 'git -C ../x push', 'git -C ../x push origin main'],
+  ]) {
+    assert.ok(none(c), c);
   }
+  for (const c of harmless) assert.ok(!none(c), c);
+  assert.ok(!none('git push origin lane/D1-main'));
 });
 
 test("a session's verdict tells done, refused sign-in, plan limit, spend limit and crash apart", async (t) => {
@@ -118,6 +160,16 @@ test("a session's verdict tells done, refused sign-in, plan limit, spend limit a
     ['crash', { events: [says('About the usage limit', { error: 'server_error' }), failed('About the usage limit')], exit: 1 }, {}],
     ['crash', { events: [failed(undefined, { subtype: 'error_during_execution', errors: ['boom'] })], exit: 1 }, { text: 'boom' }],
     ['crash', { events: [says('Working.')], exit: 3 }, { cost: CAP, text: 'Working.', reason: 'it ended without a result, with exit code 3' }],
+    // What Claude wrote about its work is not what went wrong.
+    ['crash', { events: [says('Adding the /login route.')], exit: 1 }, { cost: CAP }],
+    ['crash', { events: [says('Now the usage limit test.')], exit: 1 }, { cost: CAP }],
+    ['crash', { events: [says('The /login route and the usage limit test.'), failed(undefined, { subtype: 'error_during_execution', errors: ['boom'] })], exit: 1 }, { cost: 0.5 }],
+    // A result is one turn's: a session cut off after it is not done, and what it spent since is unknown.
+    ['crash', { events: [result(), says('The next turn.')], exit: 1 }, { cost: CAP }],
+    ['crash', { events: [result()], exit: 1 }, { cost: CAP }],
+    ['crash', { events: [result(), says('The next turn.')], kill: true }, { cost: CAP }],
+    ['crash', { events: [failed('Not logged in'), says('The next turn.')], exit: 1 }, { cost: CAP }],
+    ['crash', { events: [says('Working.')], kill: true }, { cost: CAP }],
     // An error it got past, or one a subagent met, is not how it ended.
     ['done', { events: [says('x', { error: 'rate_limit' }), says('Going on.'), says('y', { error: 'rate_limit', parent_tool_use_id: 't1' }), result()] }, {}],
     ['done', { events: [failed('first turn'), result({ result: 'second turn', total_cost_usd: 2 })] }, { text: 'second turn', cost: 2 }],
@@ -166,6 +218,11 @@ test('a wait for the plan limit is reported once and a second one ends the sessi
   // A retry that names a far-off time is a wait too; a short one, a warning and paid usage are not.
   const retry = (ms) => ({ type: 'system', subtype: 'api_retry', error: 'rate_limit', error_status: 429, retry_delay_ms: ms });
   assert.equal((await run(t, { events: [retry(HOUR), result()] })).told.length, 1);
+  // While the limit told has not reset, a retry is the same wait, a subagent's late answer between them or not.
+  const late = await run(t, { events: [refusal(HOUR), says('late', { parent_tool_use_id: 't1' }), retry(10 * 60 * 1000), says('On.'), result()] });
+  assert.equal(late.verdict.ended, 'done');
+  assert.equal(late.verdict.waits, 1);
+  assert.equal(late.told.length, 1);
   const none = await run(t, { events: [retry(20_000), refusal(HOUR, { status: 'allowed_warning' }), refusal(HOUR, { isUsingOverage: true }), result()] });
   assert.equal(none.verdict.waits, 0);
   assert.equal(none.told.length, 0);

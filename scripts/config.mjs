@@ -31,7 +31,11 @@ export const DENIED_COMMANDS = [
   'gh pr merge',
   'gh pr ready',
   'gh release create',
+  'gh release new',
   'gh release edit',
+  'glab mr merge',
+  'glab mr accept',
+  'glab release create',
   'git tag',
   'npm version',
 ];
@@ -51,6 +55,12 @@ function refusedAllow(command) {
   const plain = words.join(' ');
   const merges = ['git', 'gh', 'glab', 'slipway'].includes(words[0]) && words.includes('merge');
   if (merges || DENIED_COMMANDS.some((d) => plain === d || plain.startsWith(`${d} `))) return 'merges, marks ready or tags, which only the runner does';
+  // `gh`, `gh pr` or `gh -R o/r`: what comes before the first option leaves the denied command still to be typed.
+  const option = words.findIndex((w) => w.startsWith('-'));
+  const lead = words.slice(0, option < 0 ? words.length : option).join(' ');
+  if (['gh', 'glab'].includes(words[0]) && DENIED_COMMANDS.some((d) => d.startsWith(`${lead} `))) {
+    return 'opens commands that merge, mark ready or tag; name the one that is needed, such as "gh pr checkout"';
+  }
   return null;
 }
 

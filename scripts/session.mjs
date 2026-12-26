@@ -1,7 +1,8 @@
 // One headless Claude session of `slipway auto`: started, watched and judged (record 0007).
 // The script judges how a session ended from its stream of events, never from what Claude says about it.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DENIED_COMMANDS } from './config.mjs';
@@ -35,25 +36,45 @@ const ALLOWED_COMMANDS = [
   ...['release view', 'release list', 'repo view'].map((c) => `gh ${c}`),
 ];
 
-/** The denied commands by another road: git's own options before `tag`, a tag's ref, the runner's file, and `gh api`. */
+/** A git command as it stands and behind git's own options, such as `-C <dir>`. A `*` there takes in every word after. */
+const gitForms = (rest) => [`git ${rest}`, `git -* ${rest}`];
+
+/** A denied command with options before its first or its second word, as `gh -R o/r pr merge` and `gh pr -R o/r merge`. */
+const optionForms = ([name, first, second]) =>
+  second === undefined ? [`${name} -* ${first}`] : [`${name} -* ${first} ${second}`, `${name} ${first} -* ${second}`, `${name} -* ${first} -* ${second}`];
+
+/** The denied commands by another road: a tag's ref, an alias, the runner's file, and the forge's API. */
 const DENIED_PATTERNS = [
-  'git -C * tag *',
-  'git -c * tag *',
-  'git update-ref *refs/tags/*',
-  'git push *refs/tags/*',
-  'git push *--tags*',
-  'git push *--follow-tags*',
-  'node *slipway tag*',
-  'node *slipway auto*',
-  'node *slipway forge merge*',
-  'node *slipway forge ready*',
-  'gh api *merge*',
-  'gh api *eadyForReview*',
-  'gh api *git/refs*',
-  'gh api *git/tags*',
-  'gh api *releases*',
-  'gh api *createRef*',
+  ...['update-ref *refs/tags/*', 'update-ref *--stdin*', 'symbolic-ref *refs/tags/*', 'send-pack *'].flatMap(gitForms),
+  ...['push *tags/*', 'push *--ta*', 'push *--fol*', 'push * tag *', 'fetch *:*tags/*', 'pull *:*tags/*'].flatMap(gitForms),
+  'git -*alias.*',
+  'git config *alias.*',
+  ...['tag', 'auto', 'forge merge', 'forge ready'].map((verb) => `node *slipway ${verb}*`),
+  'gh alias *',
+  'glab alias *',
+  'glab mr update *--ready*',
+  ...['gh api', 'glab api'].flatMap((api) =>
+    [
+      ...['*erge*', '*nqueuePullRequest*', '*eadyForReview*'],
+      ...['*git/refs*', '*git/tags*', '*releases*', '*reateRef*', '*pdateRef*', '*reateRelease*', '*reateCommitOnBranch*'],
+      // A body or a query read from a file says nothing here of what it does.
+      ...['*--input*', '*=@*'],
+      // A file written through the API is a commit on the default branch, unless it names another.
+      ...['PUT', 'put', 'DELETE', 'delete'].flatMap((method) => [`*${method}*contents/*`, `*contents/*${method}*`]),
+    ].map((p) => `${api} ${p}`),
+  ),
 ];
+
+/**
+ * Under `forge: none` the ship merges with git alone, and the guard lets just that through: `merge --no-ff` of a lane on
+ * the default branch, and a push of that branch. A session needs neither: it pushes the lane's branch by its name.
+ */
+const localMerge = (main) =>
+  [
+    'merge *--no-f*',
+    ...['push', 'push origin', 'push *HEAD*', 'push * @*', 'push *:*', 'push *--al*', 'push *--b*', 'push *--m*', 'push *refs/heads/*'],
+    ...[`push * ${main}`, `push * ${main} *`, `push *heads/${main}*`],
+  ].flatMap(gitForms);
 
 /** A command alone and with any arguments. */
 const rules = (command) => [`Bash(${command})`, `Bash(${command} *)`];
@@ -61,18 +82,31 @@ const rules = (command) => [`Bash(${command})`, `Bash(${command} *)`];
 /** What a session may run without asking, and what it may not run at all, as permission rules. A denial wins. */
 export const sessionList = (config) => ({
   allow: [...ALLOWED_COMMANDS, ...config.auto.allow].flatMap(rules),
-  deny: ['PowerShell', ...DENIED_COMMANDS.flatMap(rules), ...DENIED_PATTERNS.map((p) => `Bash(${p})`)],
+  deny: [
+    'PowerShell',
+    ...DENIED_COMMANDS.flatMap(rules),
+    ...DENIED_COMMANDS.filter((c) => !c.startsWith('slipway ')).flatMap((c) => optionForms(c.split(' '))).flatMap(rules),
+    ...[...DENIED_PATTERNS, ...(config.forge === 'none' ? localMerge(config.defaultBranch) : [])].map((p) => `Bash(${p})`),
+  ],
 });
 
-/** The arguments a session starts with. The prompt is not one of them: it goes in on standard input. */
-export const sessionArgs = ({ pluginRoot, cap, list }) => [
+/**
+ * The arguments a session starts with. The prompt is not one of them: it goes in on standard input. `files` is a folder
+ * outside the checkout it may write to, for a commit's message or a comment's text.
+ */
+export const sessionArgs = ({ pluginRoot, cap, list, files }) => [
   '-p',
   ...['--output-format', 'stream-json', '--verbose'],
   ...['--plugin-dir', pluginRoot],
   ...['--permission-mode', 'acceptEdits', '--permission-prompts', 'none'],
+  // With no --mcp-config beside it, none of the operator's own MCP servers, whose tools might merge or release.
+  '--strict-mcp-config',
+  ...['--add-dir', files],
+  ...['--append-system-prompt', `A file that belongs outside the repository, such as a commit message or the text of a comment, goes in ${files}. Nowhere else outside the checkout can be written.`],
   ...['--max-budget-usd', String(cap)],
-  ...(list.allow.length ? ['--allowedTools', ...list.allow] : []),
-  ...(list.deny.length ? ['--disallowedTools', ...list.deny] : []),
+  // Each list is one value: from 2.1.333 on, Claude Code does not start on some lists given as several.
+  ...(list.allow.length ? ['--allowedTools', list.allow.join(',')] : []),
+  ...(list.deny.length ? ['--disallowedTools', list.deny.join(',')] : []),
 ];
 
 const pathKeys = (env) => Object.keys(env).filter((k) => (process.platform === 'win32' ? k.toUpperCase() === 'PATH' : k === 'PATH'));
@@ -135,6 +169,7 @@ export function claudeProblem(env = process.env) {
 
 const newState = (earlierWaits) => ({
   result: null,
+  goingOn: false, // work was told after the last result
   error: null, // the last main message's API error, until a message without one
   said: '',
   sessionId: null,
@@ -163,6 +198,7 @@ function noteLimit(state, limit, now) {
 /** Read one event of the stream into the state; true when a wait for the plan limit starts with it. */
 function readEvent(state, event, now = Date.now()) {
   if (typeof event.session_id === 'string') state.sessionId = event.session_id;
+  if (['assistant', 'user', 'result'].includes(event.type) || event.subtype === 'init') state.goingOn = event.type !== 'result';
   if (event.type === 'result') {
     state.result = event;
     for (const d of Array.isArray(event.permission_denials) ? event.permission_denials : []) {
@@ -185,8 +221,9 @@ function readEvent(state, event, now = Date.now()) {
   } else if (event.type === 'system' && event.subtype === 'api_retry') {
     const limited = event.error === 'rate_limit' || event.error_status === 429;
     if (!limited || !(event.retry_delay_ms > LONG_RETRY_MS)) return false;
-    // The limit's own event knows the reset time better than a retry that may come in slices.
-    if (state.waiting) return false;
+    // The limit's own event knows the reset time better than a retry that may come in slices: until that time a retry
+    // is the same wait, also where another agent's late answer came between.
+    if (state.waiting || (state.limit !== null && state.limit.resetsAt > now)) return false;
     return noteLimit(state, { type: state.limit?.type ?? null, resetsAt: now + event.retry_delay_ms }, now);
   }
   return false;
@@ -212,8 +249,13 @@ function judge(state, { code, signal, stopped, stderr, cap }) {
   const { result } = state;
   const said = typeof result?.result === 'string' && result.result ? result.result : state.said;
   const errors = Array.isArray(result?.errors) ? result.errors.map(String).join('\n') : '';
+  // An API error ends in `subtype: success` too, with `is_error` beside it.
+  const success = result?.subtype === 'success' && result.is_error !== true;
+  // A result is one turn's, and another may have begun. Windows tells an outside kill by its exit code alone, and only
+  // an error result explains such a code.
+  const cut = signal !== null || !result || (code !== 0 && (success || state.goingOn));
   // A session that was cut off cost an unknown amount, whatever an earlier turn's result says.
-  const known = !stopped && signal === null && typeof result?.total_cost_usd === 'number';
+  const known = !stopped && !cut && typeof result.total_cost_usd === 'number';
   const verdict = (ended, reason) => ({
     ended,
     reason,
@@ -225,15 +267,18 @@ function judge(state, { code, signal, stopped, stderr, cap }) {
     sessionId: state.sessionId,
   });
   if (stopped) return verdict(stopped.ended, stopped.reason);
+  if (cut && (result || signal !== null)) {
+    return verdict('crash', `it was cut off ${result ? 'after a result' : 'without a result'}, ${signal ? `by ${signal}` : `with exit code ${code}`}`);
+  }
+  if (success) return verdict('done', null);
   if (result?.subtype === 'error_max_budget_usd') return verdict('spend-limit', `it reached its cap of $${cap}`);
-  // An API error ends in `subtype: success` too, with `is_error` beside it.
-  if (result?.subtype === 'success' && result.is_error !== true) return verdict('done', null);
-  const told = [said, errors, result ? '' : stderr].filter(Boolean).join('\n');
-  const kind = result || code !== 0 ? failure(state.error, result?.api_error_status, told) : null;
+  // Only what tells of an error is read for its kind: Claude's own prose may well speak of a login or a usage limit.
+  const told = [result?.result, errors, result ? '' : stderr, state.error ? state.said : ''].filter((x) => typeof x === 'string').join('\n');
+  const kind = result || (typeof code === 'number' && code !== 0) ? failure(state.error, result?.api_error_status, told) : null;
   if (kind === 'sign-in') return verdict(kind, 'Claude Code is not signed in');
   if (kind === 'plan-limit') return verdict(kind, 'the plan limit was reached');
   if (result) return verdict('crash', `it ended in an error (${result.subtype})`);
-  return verdict('crash', `it ended without a result, ${signal ? `by ${signal}` : `with exit code ${code}`}`);
+  return verdict('crash', `it ended without a result, with exit code ${code}`);
 }
 
 /** The processes under `pid`, from one listing of every process. POSIX only. */
@@ -277,12 +322,24 @@ async function stopTree(child, exited) {
  * `waits` counts the lane's waits for the plan limit, the `waits` given included: a second one ends the session.
  * `onWait({ type, resetsAt })` is called once, when the first one starts.
  */
-export async function runSession({ cwd, prompt, cap, list, pluginRoot, waits = 0, onWait = () => {}, env: base = process.env }) {
+export async function runSession(options) {
+  const { cap } = options;
   if (!(Number.isFinite(cap) && cap > 0)) throw new Error(`a session needs a cap above 0, not ${cap}`);
+  const files = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'slipway-files-')));
+  try {
+    return await watchSession({ ...options, files });
+  } finally {
+    try {
+      rmSync(files, { recursive: true, force: true, maxRetries: 3 });
+    } catch {} // a folder something still holds is the system's to clear
+  }
+}
+
+async function watchSession({ cwd, prompt, cap, list, files, pluginRoot, waits = 0, onWait = () => {}, env: base = process.env }) {
   const env = sessionEnv(pluginRoot, base);
   const { file, args } = claudeCommand(env);
   const posix = process.platform !== 'win32';
-  const child = spawn(file, [...args, ...sessionArgs({ pluginRoot, cap, list })], { cwd, env, stdio: 'pipe', detached: posix, windowsHide: true });
+  const child = spawn(file, [...args, ...sessionArgs({ pluginRoot, cap, list, files })], { cwd, env, stdio: 'pipe', detached: posix, windowsHide: true });
 
   const state = newState(waits);
   const told = [];

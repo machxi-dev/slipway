@@ -1,5 +1,5 @@
 // Stands in for `claude` in the tests (SLIPWAY_CLAUDE). FAKE_CLAUDE names a JSON file that says what it does:
-// { version, events, stderr, exit, hang, child, out }. It records how it was started in the file `out` names.
+// { version, events, stderr, exit, kill, hang, child, out }. It records how it was started in the file `out` names.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
@@ -16,6 +16,7 @@ if (args.includes('--version')) {
   writeFileSync(plan.out, JSON.stringify({ args, prompt, cwd: process.cwd(), env: process.env, child: child?.pid ?? null }));
   for (const e of plan.events ?? []) process.stdout.write(`${typeof e === 'string' ? e : JSON.stringify(e)}\n`);
   if (plan.stderr) process.stderr.write(plan.stderr);
-  if (plan.hang) setInterval(() => {}, 1000);
+  if (plan.kill) process.stdout.write('', () => process.kill(process.pid, 'SIGKILL'));
+  else if (plan.hang) setInterval(() => {}, 1000);
   else process.exitCode = plan.exit ?? 0;
 }

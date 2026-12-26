@@ -1,5 +1,6 @@
 // The notices of `slipway auto`: the repository's `auto.notify` command, handed the text on standard input (record 0007).
 import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { HELD } from './lock.mjs';
 import { signalTree } from './run.mjs';
 
@@ -7,6 +8,7 @@ import { signalTree } from './run.mjs';
 export const EVENTS = ['ready', 'stopped', 'waiting', 'finished'];
 
 const TIMEOUT_MS = 60_000;
+const DRAIN_MS = 1000;
 
 /**
  * Run `auto.notify`, if there is one, from `root` through the platform's shell. The text may hold what Claude wrote, so
@@ -29,14 +31,17 @@ export async function notify({ root, config, event, text, lane = null, url = nul
       return;
     }
     let stderr = '';
-    const timer = setTimeout(() => {
-      signalTree(child, 'SIGKILL');
-      resolve(`it took more than ${timeoutMs / 1000} seconds`);
-    }, timeoutMs);
     const end = (reason) => {
       clearTimeout(timer);
+      // What the command left running may hold the pipes, which would keep this process alive.
+      child.stdin.destroy();
+      child.stderr.destroy();
       resolve(reason);
     };
+    const timer = setTimeout(() => {
+      signalTree(child, 'SIGKILL');
+      end(`it took more than ${timeoutMs / 1000} seconds`);
+    }, timeoutMs);
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-1000);
     });
@@ -44,7 +49,10 @@ export async function notify({ root, config, event, text, lane = null, url = nul
     child.stdin.on('error', () => {});
     child.stdin.end(text);
     child.on('error', (err) => end(err.message));
-    child.on('close', (code, signal) => {
+    const closed = new Promise((done) => child.on('close', done));
+    child.on('exit', async (code, signal) => {
+      clearTimeout(timer);
+      await Promise.race([closed, sleep(DRAIN_MS, undefined, { ref: false })]);
       const last = stderr.trim().split(/\r?\n/).at(-1);
       end(code === 0 ? null : `${code === null ? `ended by ${signal}` : `exit code ${code}`}${last ? `: ${last}` : ''}`);
     });

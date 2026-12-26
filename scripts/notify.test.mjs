@@ -35,6 +35,23 @@ writeFileSync('told.json', JSON.stringify({ args: process.argv.slice(2), text: r
   assert.deepEqual(told(), { args: ['--quiet'], text: 'done', SLIPWAY_EVENT: 'finished', SLIPWAY_ROOT: root });
 });
 
+test('a notifier that leaves a process behind has delivered its notice', async (t) => {
+  const root = ready(
+    t,
+    `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: ['ignore', 'ignore', 'inherit'] });
+writeFileSync('left.pid', String(left.pid));
+left.unref();
+`,
+  );
+  const started = Date.now();
+  const told = await notify({ root, config: config('node tell.mjs'), event: 'ready', text: 'x', lane: 1, timeoutMs: 20_000 });
+  process.kill(Number(readFileSync(path.join(root, 'left.pid'), 'utf8')), 'SIGKILL');
+  assert.equal(told, null);
+  assert.ok(Date.now() - started < 15_000);
+});
+
 test('a notice with no command does nothing, and one that fails is a line and no error', async (t) => {
   const root = ready(t, `if (process.argv[2] === 'hang') setInterval(() => {}, 1000);\nelse { console.error('first\\nno route'); process.exit(3); }\n`);
   const tell = (command, more = {}) => notify({ root, config: config(command), event: 'ready', text: 'x'.repeat(200_000), lane: 1, ...more });

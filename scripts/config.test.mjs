@@ -169,6 +169,9 @@ test('auto.allow and auto.notify are checked, and absent by default', () => {
   for (const c of ['gh pr merge', 'GH pr merge', 'gh pr merge 3', 'gh -R o/r pr merge', 'git merge', 'gh pr ready', 'git tag', 'slipway tag', 'slipway forge merge', 'gh.exe release create']) {
     refused(c, /merges, marks ready or tags/);
   }
+  for (const c of ['gh', 'glab', 'gh pr', 'gh release', 'glab mr', 'gh -R o/r', 'gh pr -R o/r', 'gh.exe']) refused(c, /opens commands that merge/);
+  const narrow = ['gh api', 'gh pr checkout', 'gh pr comment', 'gh label', 'glab api', 'gh release download'];
+  assert.deepEqual(normalize(withAuto({ allow: narrow })).auto.allow, narrow);
 });
 
 test('a missing file says to run init; broken JSON names the file', (t) => {
