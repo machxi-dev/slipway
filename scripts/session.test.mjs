@@ -218,6 +218,13 @@ test('a wait for the plan limit is reported once and a second one ends the sessi
   // A retry that names a far-off time is a wait too; a short one, a warning and paid usage are not.
   const retry = (ms) => ({ type: 'system', subtype: 'api_retry', error: 'rate_limit', error_status: 429, retry_delay_ms: ms });
   assert.equal((await run(t, { events: [retry(HOUR), result()] })).told.length, 1);
+  // The wait as Claude Code's headless page describes it: in slices, each with the limit and its reset in Unix seconds.
+  const slice = (ms, inMs) => ({ ...retry(ms), usage_limit: { resets_at: Math.round((Date.now() + inMs) / 1000), rate_limit_type: 'five_hour' } });
+  const sliced = await run(t, { events: [slice(30_000, HOUR), slice(30_000, HOUR), says('On.'), result()] });
+  assert.equal(sliced.verdict.waits, 1);
+  assert.equal(sliced.told.length, 1);
+  assert.equal(sliced.told[0].type, 'five_hour');
+  assert.ok(Math.abs(sliced.told[0].resetsAt - Date.now() - HOUR) < 60_000);
   // While the limit told has not reset, a retry is the same wait, a subagent's late answer between them or not.
   const late = await run(t, { events: [refusal(HOUR), says('late', { parent_tool_use_id: 't1' }), retry(10 * 60 * 1000), says('On.'), result()] });
   assert.equal(late.verdict.ended, 'done');

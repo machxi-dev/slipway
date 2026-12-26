@@ -225,6 +225,9 @@ function readEvent(state, event, now = Date.now()) {
     const at = typeof info.resetsAt === 'number' ? info.resetsAt : null;
     return noteLimit(state, { type: info.rateLimitType ?? null, resetsAt: at !== null && at < 1e12 ? at * 1000 : at }, now);
   } else if (event.type === 'system' && event.subtype === 'api_retry') {
+    // Claude Code 2.1.348 and later says so itself while it waits for a usage limit, with the reset in Unix seconds.
+    const told = event.usage_limit;
+    if (typeof told?.resets_at === 'number') return noteLimit(state, { type: told.rate_limit_type ?? state.limit?.type ?? null, resetsAt: told.resets_at * 1000 }, now);
     const limited = event.error === 'rate_limit' || event.error_status === 429;
     if (!limited || !(event.retry_delay_ms > LONG_RETRY_MS)) return false;
     // The limit's own event knows the reset time better than a retry that may come in slices: until that time a retry
