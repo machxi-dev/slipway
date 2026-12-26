@@ -6,7 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { commonDir } from './git.mjs';
 
-export const lockPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'lock');
+export const lockPath = (cwd, name = 'lock') => path.join(commonDir(cwd), 'slipway', name);
+
+/** The lock of `slipway auto`, one runner to a clone (record 0007): not the commands' lock, which its gate takes. */
+export const RUNNER_LOCK = 'auto.lock';
 
 /** Set in a locked command's environment to the holder's token, so a nested locked run does not wait on itself. */
 export const HELD = 'SLIPWAY_LOCK_TOKEN';
@@ -71,10 +74,10 @@ const describe = (o) =>
 /**
  * Take the lock, waiting while another live process holds it. Resolves to a release function.
  * timeoutMs: undefined waits for ever; 0 fails at once when the lock is held.
- * The release function carries the holder's `token`, for the HELD variable.
+ * The release function carries the holder's `token`, for the HELD variable. `name` is another lock than the commands'.
  */
-export async function acquire(cwd, command, { timeoutMs, onWait = () => {}, heldAbove = process.env[HELD] } = {}) {
-  const file = lockPath(cwd);
+export async function acquire(cwd, command, { timeoutMs, onWait = () => {}, heldAbove = process.env[HELD], name } = {}) {
+  const file = lockPath(cwd, name);
   mkdirSync(path.dirname(file), { recursive: true });
   const token = randomUUID();
   const me = { token, pid: process.pid, host: hostname(), cwd, command, since: new Date().toISOString() };

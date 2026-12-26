@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
-import { addEntry, findLane, overlapWarnings, overlaps, removeEntry, skillsFor } from './lane.mjs';
+import { addEntry, findLane, laneStops, openLanes, overlapWarnings, overlaps, removeEntry, skillsFor } from './lane.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
 const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
@@ -384,6 +384,25 @@ test('lane --stops takes a lane as merged by the default branch, not by its ship
   git(repo, 'checkout', '-q', 'lane/D4');
   write(repo, 'docs/plan/D4.md', read(repo, 'docs/plan/D4.md').replace('D5, D99', 'D6'));
   assert.deepEqual(stops(repo), { code: 1, lines: [`stop: ${at} its needs go in a circle: D4, D6, D4`] });
+});
+
+test("the open lanes are read from origin's branches, not from the checkout", (t) => {
+  const repo = laneD4(t, '`src/**`', '- Autonomy: to-merge');
+  const config = loadConfig(repo);
+  git(repo, 'push', '-q', 'origin', 'lane/D4');
+  write(repo, 'docs/plan/D4.decisions.md', '- Provisional (D4.1): took A; declined B; overturning costs C.\n');
+  write(repo, 'docs/plan/D5.md', scoped(5, 'a', '- Autonomy: to-merge'));
+  commit(repo, 'not pushed');
+  // Two branches hold a plan for D6: the one the plan names is the lane's.
+  const six = scoped(6, 'a').replace('lane/D6', 'topic/six');
+  git(repo, 'checkout', '-q', 'main');
+  pushBranch(repo, 'lane/D6', { 'docs/plan/D6.md': six.replace('A goal.', 'An old goal.') });
+  pushBranch(repo, 'topic/six', { 'docs/plan/D6.md': six });
+  git(repo, 'checkout', '-q', 'lane/D4');
+  const { found, known, lanes } = openLanes(repo, config);
+  assert.deepEqual(found.map((l) => [l.n, l.branch, l.status]), [[4, 'lane/D4', 'planned'], [6, 'topic/six', 'planned']]);
+  assert.deepEqual(laneStops(repo, config, found[0], { lanes, known }).stops, []);
+  assert.equal(laneStops(repo, config, findLane(repo, config)).stops.length, 1, 'the checkout has an open line');
 });
 
 test('a row is never lost when SHIPPED.md cannot take it', (t) => {

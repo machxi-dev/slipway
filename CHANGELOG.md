@@ -10,6 +10,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 - `/slipway:ship D<n> --prepare` makes and pushes the ship commit and stops there: it asks nothing and runs no gate, merge or tag. A reason `slipway lane D<n> --stops` names, a step not built or not reviewed, or anything else it would ask ends it before that commit, with the reason (record 0006, §4.5).
 - `slipway forge comments --mine` prints only the comments the signed-in account wrote. `/slipway:build` and `/slipway:ship` read the reviews with it, so nobody else's comment can make an owed review look done; a step reviewed from another account may be reviewed again (§4.4).
 - `auto.allow` in `slipway.config.json`: commands, such as `pnpm` or `gh api`, that a session started by `slipway auto` may run with any arguments. An entry that names a shell, everything, a merge, a tag or marking ready, or that opens those as `gh pr` does, is refused. `auto.notify`: one command that gets a notice's text on standard input, with `SLIPWAY_EVENT`, `SLIPWAY_LANE` and `SLIPWAY_URL` in its environment. A config that sets either needs this version: 0.7 refuses the keys as unknown (record 0007, §4.2).
+- `slipway auto [D<n> ...] [--max <lanes>] --dry-run` prints the queue, the lanes on origin that are `to-ready` or `to-merge`: the order a run would take them in, what each has left to spend, and why another waits or is stopped. It changes nothing (record 0007, §4.2).
 
 ### Changed
 

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigError, loadConfig } from './config.mjs';
-import { repoRoot } from './git.mjs';
+import { mainRoot, repoRoot } from './git.mjs';
 import { runCommand } from './run.mjs';
 import { init, parseInitArgs } from './init.mjs';
 import { acceptRecord, newRecord } from './records.mjs';
@@ -12,7 +12,8 @@ import { docsCheck } from './docs-check.mjs';
 import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
-import { TARGET, fixedLoad, formatReport } from './report.mjs';
+import { dryRun, holdRunner } from './queue.mjs';
+import { TARGET,fixedLoad, formatReport } from './report.mjs';
 
 const USAGE = `usage: slipway <verb> [args]
 
@@ -36,6 +37,10 @@ const USAGE = `usage: slipway <verb> [args]
                          needs the other;
                          --stops prints each reason the lane must stop before its merge, and exits 1 when it
                          is to-merge and has one
+  auto [D<n> ...] [--max <lanes>] --dry-run
+                         the queue, the lanes on origin that are to-ready or to-merge (or those named): the
+                         order a run would take them in, what each has left to spend, and why another waits
+                         or is stopped; changes nothing. Running the queue comes with the next step
   ledger next | add <title> [--scope <line>] | set D<n> "planned"|"in progress" | ship D<n> [--pr <url>]
                          the ledger's rows: the next number, a planned row, a status, a shipped row
   ledger generate [--check]
@@ -194,7 +199,28 @@ const verbs = {
     out(`steps: ${built} of ${lane.plan.steps.length} built${next ? `; next: ${next.k}. ${next.title}` : ''}`);
     return 0;
   },
-  async report(args, { cwd, pluginRoot, out }) {
+  async auto(args, { cwd, out }) {
+    const { root, config } = setup(cwd);
+    const { opts, rest } = options(args, { values: ['max'], flags: ['dry-run'] });
+    const named = rest.map((arg) => {
+      const { n, k } = parseLaneArg(arg);
+      if (k !== null) throw new UsageError(`"${arg}" is a step; name the lane as D<n>`);
+      return n;
+    });
+    if (opts.max !== undefined && !/^[1-9]\d*$/.test(opts.max)) throw new UsageError('--max must be a number of lanes, 1 or more');
+    if (opts['dry-run']) {
+      for (const line of dryRun(root, config, { named, max: opts.max && Number(opts.max) })) out(line);
+      return 0;
+    }
+    if (path.resolve(mainRoot(root)) !== path.resolve(root)) throw new UsageError(`run it from the main checkout, ${mainRoot(root)}`);
+    const release = await holdRunner(root);
+    try {
+      throw new Error('running the queue comes with the next step; --dry-run prints what a run would do');
+    } finally {
+      release();
+    }
+  },
+  async report(args,{ cwd, pluginRoot, out }) {
     const { root, config } = setup(cwd);
     const { opts, rest } = options(args, { values: ['step'], flags: ['check'] });
     const lane = findLane(root, config, rest[0]);
