@@ -110,7 +110,7 @@ export function runState(runs, sha) {
 }
 
 /**
- * Run one verb. `opts`: plan, title, bodyFile, sha, wait, log, branch. Resolves to { code, lines } — lines to print.
+ * Run one verb. `opts`: plan, title, bodyFile, sha, wait, log, mine, branch. Resolves to { code, lines } — lines to print.
  */
 export async function forge(root, config, verb, opts = {}) {
   const branch = opts.branch ?? currentBranch(root);
@@ -167,7 +167,10 @@ export async function forge(root, config, verb, opts = {}) {
       if (none) {
         bodies = readLocalComments(localComments(root, branch));
       } else {
-        bodies = JSON.parse(gh(root, ['pr', 'view', branch, '--json', 'comments'])).comments.map((c) => c.body);
+        // On a public repository anyone may comment: --mine keeps what the account gh is signed in with wrote.
+        bodies = JSON.parse(gh(root, ['pr', 'view', branch, '--json', 'comments']))
+          .comments.filter((c) => !opts.mine || c.viewerDidAuthor === true)
+          .map((c) => c.body);
       }
       return { code: 0, lines: bodies.map((b) => b.trimStart().split(/\r?\n/)[0]) };
     }
@@ -206,7 +209,7 @@ export async function forge(root, config, verb, opts = {}) {
       }
     }
     default:
-      throw usage('slipway forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments | ready | merge | run [--sha <sha>] [--wait] [--log]');
+      throw usage('slipway forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready | merge | run [--sha <sha>] [--wait] [--log]');
   }
 }
 

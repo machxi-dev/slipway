@@ -2,6 +2,23 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## Unreleased
+
+### Added
+
+- `/slipway:build D<n> --fix <file>` makes one fix-forward from the file's text and builds no step: one commit, `fix(<scope>): D<n> auto — <what>`, one review, and one comment that begins `D<n> fix reviewed:`. The file may also ask for a merge of the default branch whose conflicts need reading (record 0006, §4.4).
+- `/slipway:ship D<n> --prepare` makes and pushes the ship commit and stops there: it asks nothing and runs no gate, merge or tag. An open decision line, a step not built or not reviewed, or anything else it would ask ends it before that commit, with the reason (record 0006, §4.5).
+- `slipway forge comments --mine` prints only the comments the signed-in account wrote (§4.4).
+
+### Changed
+
+- The process template says what a lane run alone does differently: how far its plan lets it go, that its fix-forwards are reviewed once, and that a script, not a Claude session, proves and merges it. A repository already on the plugin takes this by superseding its own process record at a lane boundary (record 0006, §5.1).
+- The first line of a step's review comment ends in `; security: <m>`, the security reviewer's confirmed findings, when that reviewer ran, and the findings commit names each finding's reviewer (§4.4).
+
+### Fixed
+
+- `/slipway:build` runs a review that is still owed when every step is built. It stopped first, so a last step interrupted before its review was never reviewed (§4.4).
+
 ## 0.7.0 — 2026-12-26
 
 ### Added

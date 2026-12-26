@@ -85,6 +85,10 @@ test("the process template carries the process record's rules", () => {
     .filter((r) => /^- Status: accepted$/m.test(r));
   assert.equal(process.length, 1, 'one accepted process record');
   assert.deepEqual(rules(filled), rules(process[0]));
+  // The Autonomy rule is a line of another record here; a new repository has only this one, so its text says it.
+  const text = filled.split(/^## Rules$/m)[0];
+  assert.match(text, /only as far as its plan's `- Autonomy:` line says.* only the operator raises it\. No lane marks its own open decision lines\. `slipway lane D<n> --stops` names the reasons/);
+  assert.match(text, /No Claude session merges a lane nobody is watching\./);
 });
 
 test('render fills known placeholders and leaves unknown ones for a later pass', () => {

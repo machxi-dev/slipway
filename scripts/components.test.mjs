@@ -13,12 +13,15 @@ const CEILINGS = {
   // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree; in
   // D9.3: it takes several deliverables, asks each lane's autonomy and needs, and runs the stop check.
   'skills/scope/SKILL.md': 9728,
-  'skills/build/SKILL.md': 6656, // raised in D8.1: it enters the lane worktree, and goes on from its agents' notices
-  'skills/ship/SKILL.md': 7680, // raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag
+  // Raised in D8.1: it enters the lane worktree, and goes on from its agents' notices; in D10.1: --fix, owed reviews
+  // with every step built, and the security reviewer's count.
+  'skills/build/SKILL.md': 8192,
+  // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare.
+  'skills/ship/SKILL.md': 8192,
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
   'skills/init/SKILL.md': 5120,
-  'agents/step-builder.md': 4096,
+  'agents/step-builder.md': 4608, // raised in D10.1: a fix-forward builds no step
   'agents/code-reviewer.md': 2560,
   'agents/adr-reviewer.md': 2560,
   'agents/security-reviewer.md': 2560,
@@ -305,6 +308,60 @@ test('build pins no model and asks for no foreground agent (D8)', () => {
   assert.match(skillStep('build', 3), /end the turn\. When its report arrives/);
   assert.match(skillStep('build', 5), /end the turn\. Go on when every report has arrived/);
   assert.match(read('skills/ship/SKILL.md'), /end the turn, and go on when its report arrives/);
+});
+
+/** The paragraph of a skill that starts with `lead`, whitespace folded. */
+const skillParagraph = (skill, lead) => {
+  const p = read(`skills/${skill}/SKILL.md`)
+    .split(/\n\n+/)
+    .find((x) => x.startsWith(lead));
+  assert.ok(p, `skills/${skill}/SKILL.md has no paragraph that starts with ${lead}`);
+  return p.replace(/\s+/g, ' ');
+};
+
+test('build runs an owed review when every step is built', () => {
+  const lane = skillStep('build', 1);
+  assert.match(lane, /Every step built is no reason to stop here: the last one's review may be owed/);
+  assert.doesNotMatch(lane, /\/slipway:ship/, 'step 1 ends no run with the lane built');
+  const owed = skillStep('build', 2);
+  assert.match(owed, /A ticked step with no such line .* otherwise its review \(step 5/);
+  assert.match(owed, /fewer `D<n> fix reviewed: …` lines than `D<n> auto — …` commits, the newest of those commits/);
+  assert.match(owed, /With nothing owed any more, `--fix` goes to its fix-forward; else, with nothing left to build, .*go to step 8\. $/, 'only then is the lane said to be built');
+  assert.match(skillStep('build', 8), /Every step built: the next move is `\/slipway:ship`/);
+});
+
+test('build --fix builds no step and has its fix reviewed once', () => {
+  assert.match(frontmatter(read('skills/build/SKILL.md'))['argument-hint'], /--fix <file>/);
+  const fix = skillParagraph('build', '**A fix-forward**, `--fix <file>`');
+  assert.match(fix, /builds no step\. After steps 1 and 2, Read the file and start one new `slipway:step-builder`/);
+  assert.match(fix, /"fix-forward: build no step and tick nothing; do only this", the file's text/);
+  assert.match(fix, /commit `fix\(<scope>\): D<n> auto — <what>`; write no decisions line and amend no record or plan/);
+  assert.match(fix, /merge of the default branch whose conflicts need reading/);
+  assert.match(fix, /Steps 4 to 6 follow once.*`git show --remerge-diff <hash>`.*the comment begins `D<n> fix reviewed:`\. Then step 8/);
+  assert.match(read('agents/step-builder.md'), /\*\*Fix-forward\.\*\* Told to build no step: .*no tick/);
+  const ship = skillStep('ship', 1);
+  assert.match(ship, /a `D<n> fix reviewed:` line for every `D<n> auto — …` commit; one without is owed its review: stop/);
+});
+
+test("build's comment line counts the security reviewer's findings", () => {
+  const comment = skillStep('build', 6);
+  assert.match(comment, /`D<n>\.<k> reviewed: clean` or `D<n>\.<k> reviewed: <m> findings, fixed in <hash>`, ending in `; security: <m>` when `slipway:security-reviewer` ran, `<m>` its own confirmed findings, 0 when none/);
+  // An interrupted run counts them from the findings commit, so each finding is told and written with its reviewer.
+  assert.match(comment, /the findings commit's `Review:` says whose each was/);
+  assert.match(skillStep('build', 5), /Confirmed findings, each with the reviewer that made it, go \*\*back to the same builder\*\*/);
+  assert.match(read('agents/step-builder.md'), /lists each finding, its reviewer and its fate under `Review:`/);
+});
+
+test('ship --prepare ends at the pushed ship commit and neither asks nor merges', () => {
+  assert.match(frontmatter(read('skills/ship/SKILL.md'))['argument-hint'], /\[--prepare\]/);
+  const prepare = skillParagraph('ship', '**`--prepare`**');
+  assert.match(prepare, /do steps 1, 2 and 4, then stop, the ship commit pushed/);
+  assert.match(prepare, /ask nothing, mark no decisions line, start no agent, and run no gate, comment, merge or tag/);
+  const ends = prepare.slice(prepare.indexOf('End before the ship commit, saying why'));
+  for (const reason of ['an open decisions line', 'item a machine cannot run', 'a step not built', 'no reviewed line, read with `slipway forge comments --mine`', 'a merge conflict outside a digest', 'anything else you would ask']) {
+    assert.ok(ends.includes(reason), `--prepare does not end on: ${reason}`);
+  }
+  assert.match(ends, /leaving nothing uncommitted/);
 });
 
 /** Where a text sends Claude to one of the plugin's own skills, none of which it can load (disable-model-invocation). */

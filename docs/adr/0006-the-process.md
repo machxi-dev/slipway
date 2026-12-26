@@ -1,6 +1,6 @@
 # 0006. The process
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-26
 - Supersedes: [0002](0002-the-process.md)
 

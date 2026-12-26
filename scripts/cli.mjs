@@ -54,11 +54,12 @@ const USAGE = `usage: slipway <verb> [args]
                          lanes' worktrees left (or D<n>'s); a folder not empty, held or still a
                          worktree is left and said so; run from inside such a folder, it names the
                          main checkout to run it from, and deletes nothing
-  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments | ready | merge
+  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready | merge
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);
                          pr-open's body is the plan's goal, step titles and CI line, its title "D<n> — <title>";
-                         comments prints the first line of each comment (under none, the ones recorded locally);
+                         comments prints the first line of each comment (under none, the ones recorded locally),
+                         --mine only of those the signed-in account wrote;
                          --branch <b> acts on another branch's, from a checkout where it is not checked out
   release bump patch|minor|major [--date <YYYY-MM-DD>]
                          bump the version in release.versionFile and release.also, and rename
@@ -289,10 +290,10 @@ const verbs = {
   async forge(args, { cwd, out }) {
     const { root, config } = setup(cwd);
     const [verb, ...more] = args;
-    const { opts } = options(more, { values: ['plan', 'title', 'body-file', 'sha', 'branch'], flags: ['wait', 'log'] });
+    const { opts } = options(more, { values: ['plan', 'title', 'body-file', 'sha', 'branch'], flags: ['wait', 'log', 'mine'] });
     const bodyFile = opts['body-file'] && path.resolve(cwd, opts['body-file']);
     const plan = opts.plan && path.resolve(cwd, opts.plan);
-    const r = await forge(root, config, verb, { plan, title: opts.title, bodyFile, sha: opts.sha, wait: opts.wait, log: opts.log, branch: opts.branch });
+    const r = await forge(root, config, verb, { plan, title: opts.title, bodyFile, sha: opts.sha, wait: opts.wait, log: opts.log, mine: opts.mine, branch: opts.branch });
     for (const l of r.lines) out(l);
     return r.code;
   },

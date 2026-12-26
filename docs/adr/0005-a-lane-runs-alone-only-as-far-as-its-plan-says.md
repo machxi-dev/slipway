@@ -43,7 +43,7 @@ The lanes shipped so far show where that goes wrong: in D3 and D4 the operator o
 - **`auto.stopPaths` adds and never removes.** It is a list of globs in `slipway.config.json`. The fixed paths cannot be taken out by it.
 - **The queue is the scoped lanes left closed.** Each is a plan on its own pushed lane branch. There is no queue file.
 
-The process of [0002](0002-the-process.md) stands as written, its one stop at the ship included: until a runner exists, every lane is still shipped by the operator.
+The process a lane follows is [0006](0006-the-process.md)'s, which says what a lane run alone does differently; the runner is [0007](0007-the-slipway-auto-runner.md)'s. A lane that is `off` is still built and shipped by the operator, with the one stop at its ship. Amended 2026-12-26 (D10.1): this said that 0002 stands as written, and that the operator ships every lane until a runner exists.
 
 ## Consequences
 
@@ -51,7 +51,7 @@ The process of [0002](0002-the-process.md) stands as written, its one stop at th
 - Scope asks two more questions for each lane, `Autonomy:` and `Needs:`. Amended 2026-12-26 (D9.3): this said one.
 - A repository that sets `auto` needs the version that knows the key, since an older one refuses an unknown key.
 - `By hand` at the start of a definition-of-done item now has a meaning a script reads.
-- Owed: the runner, and the record that supersedes 0002 where the ship stops for the operator.
+- The runner and the record that supersedes 0002 are 0007 and 0006. Amended 2026-12-26 (D10.1): this named both as owed.
 
 ## Alternatives
 
