@@ -14,14 +14,6 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D9 — Scope several deliverables for a queue
-
-Scope takes several deliverables in one sitting and writes in each plan how far its lane may go alone, which lanes it needs first and what stops it, so that scoped lanes left closed are a queue.
-
-Needs: nothing first.
-
-Records: writes one on the contract a lane is given at scope.
-
 ### D10 — Run the queue with slipway auto
 
 A script opens each scoped lane that may run alone, builds and ships it in fresh headless sessions up to the point its plan allows, notifies when a lane needs the operator, and picks up the next.
