@@ -28,6 +28,8 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 
 One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
 
+Each plan says how far its deliverable may go without you, on its `- Autonomy:` line: `off`, `to-ready` (built and reviewed, then it waits for your `/slipway:ship`) or `to-merge`. `slipway lane D<n> --stops` lists what must stop it before the merge, such as an open decision or a changed CI workflow. Nothing works through the queue on its own yet.
+
 ## Requirements
 
 - Claude Code 2.1.323 or later.
