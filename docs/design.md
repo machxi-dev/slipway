@@ -142,7 +142,7 @@ Keep:
 ```
 - Autonomy: off | to-ready | to-merge
 - Needs: none | D9, D11
-- Spend: $3 per step, $3 for the ship
+- Spend: $8 per step, $3 for the ship
 ```
 
 - `Autonomy:` is `off` where there is no line: the operator starts every command. `to-ready` is a lane built, reviewed and proved alone that then waits for `/slipway:ship`; `to-merge` one that also ships, unless a reason to stop holds. Nothing runs a lane alone yet, so until a runner exists the operator still types each command, whatever the line says.

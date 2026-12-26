@@ -6,7 +6,7 @@ export const CI_VALUES = ['on', 'at-ship', 'off'];
 export const RELEASE_PARTS = ['patch', 'minor', 'major'];
 export const AUTONOMY_VALUES = ['off', 'to-ready', 'to-merge'];
 /** US dollars at list prices, where a plan has no `- Spend:` line (record 0005). */
-export const DEFAULT_SPEND = { step: 3, ship: 3 };
+export const DEFAULT_SPEND = { step: 8, ship: 3 };
 
 const stripComments = (s) => s.replace(/<!--[\s\S]*?-->/g, '');
 /** The text with its comments blanked, line numbers kept; a `<!--` quoted in a code span opens none. */

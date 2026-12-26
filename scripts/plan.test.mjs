@@ -39,7 +39,7 @@ test('the plan template parses once rendered', () => {
   const p = parsePlan(render(readFileSync(`${PLUGIN_ROOT}/templates/plan.md`, 'utf8'), { n: 7, title: 'X', records: 'none', ci: 'on', autonomy: 'to-ready', needs: 'D5, D6', branch: 'lane/D7', goal: 'G', 'first step': 'S' }));
   assert.equal(p.n, 7);
   assert.deepEqual(Object.keys(p.header), ['Status', 'Records', 'CI', 'Autonomy', 'Needs', 'Branch']);
-  assert.deepEqual(contractOf(p), { autonomy: 'to-ready', needs: [5, 6], spend: { step: 3, ship: 3 }, problems: [] });
+  assert.deepEqual(contractOf(p), { autonomy: 'to-ready', needs: [5, 6], spend: { step: 8, ship: 3 }, problems: [] });
   assert.equal(p.steps.length, 1);
   assert.equal(p.steps[0].built, false);
 });
@@ -47,7 +47,7 @@ test('the plan template parses once rendered', () => {
 const contract = (...lines) => contractOf(parsePlan(PLAN.replace('- CI: at-ship\n', `- CI: at-ship\n${lines.map((l) => `${l}\n`).join('')}`)));
 
 test("a plan without the contract's lines is off and needs nothing", () => {
-  assert.deepEqual(contractOf(parsePlan(PLAN)), { autonomy: 'off', needs: [], spend: { step: 3, ship: 3 }, problems: [] });
+  assert.deepEqual(contractOf(parsePlan(PLAN)), { autonomy: 'off', needs: [], spend: { step: 8, ship: 3 }, problems: [] });
 });
 
 test('Autonomy, Needs and Spend are read from the header (record 0005)', () => {
@@ -65,7 +65,7 @@ test('a contract value that cannot be read is a problem and leaves the default',
     const c = contract(...lines);
     assert.equal(c.autonomy, 'off');
     assert.deepEqual(c.needs, []);
-    assert.deepEqual(c.spend, { step: 3, ship: 3 });
+    assert.deepEqual(c.spend, { step: 8, ship: 3 });
     return c.problems.map((p) => p.key);
   };
   for (const v of ['', 'on', 'To-merge', 'to-merge when green', 'off | to-merge']) assert.deepEqual(keys(`- Autonomy: ${v}`), ['Autonomy'], v);
@@ -98,7 +98,7 @@ test('a contract or stop-bearing line that stands twice is a problem, and its de
     assert.deepEqual(contract(`- ${key}: ${a}`, `- ${key}: ${b}`), {
       autonomy: 'off',
       needs: [],
-      spend: { step: 3, ship: 3 },
+      spend: { step: 8, ship: 3 },
       problems: [{ key, line: 7, message: `a second "- ${key}:" line; keep one` }],
     });
   }

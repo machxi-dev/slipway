@@ -17,14 +17,14 @@ The lanes shipped so far show where that goes wrong: in D3 and D4 the operator o
   ```
   - Autonomy: off | to-ready | to-merge
   - Needs: none | D9, D11
-  - Spend: $3 per step, $3 for the ship
+  - Spend: $8 per step, $3 for the ship
   ```
 
   - `off`: the operator starts every command, as before. A plan with no `Autonomy:` line is `off`.
   - `to-ready`: the lane is built, reviewed and proved alone, then waits for `/slipway:ship`. It stops before the ship commit, so it takes no version number. Scope recommends this one.
   - `to-merge`: the same, then ships, unless a reason to stop holds.
   - `Needs:` names the lanes that must have merged first. No line means none.
-  - `Spend:` is written only where the operator changed the default, three US dollars per step and three for the ship, at list prices.
+  - `Spend:` is written only where the operator changed the default, eight US dollars per step and three for the ship, at list prices. Amended 2026-12-26 (D9 ship): eight per step, not three, since finishing one step of D9 and building another cost more than seven dollars.
 - **A script decides the reasons to stop, not Claude.** For a `to-merge` lane any of these stops it before the merge:
   - a decision line is open, since a lane never ratifies its own;
   - the plan's `## Done when` has an item only a person can do, which starts with `By hand`;
