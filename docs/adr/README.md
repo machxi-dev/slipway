@@ -8,3 +8,4 @@ Decisions that would be expensive to reverse, one file each, named `<number>-<sl
 | [0002](0002-the-process.md) | The process | accepted |
 | [0003](0003-hooks-enforce-the-process-s-never-rules.md) | Hooks enforce the process's never rules | superseded |
 | [0004](0004-the-guard-fails-closed-and-holds-the-read-only-agents-to-the.md) | The guard fails closed, and holds the read-only agents to their commands | accepted |
+| [0005](0005-a-lane-runs-alone-only-as-far-as-its-plan-says.md) | A lane runs alone only as far as its plan says | accepted |

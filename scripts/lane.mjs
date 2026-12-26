@@ -1,13 +1,14 @@
-// Lanes from branches, the ledger's rows, and the overlap warning (docs/design.md §4.2, §4.7, §14).
+// Lanes from branches, the ledger's rows, the overlap warning and a lane's stop check (docs/design.md §4.2, §4.7, §14).
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { laneBranch, laneFromBranch, laneWorktree } from './config.mjs';
-import { changedFiles, currentBranch, listFiles, mainRoot, remoteBranches, showFile } from './git.mjs';
+import { changedFiles, changedPaths, currentBranch, defaultRef, listFiles, mainRoot, remoteBranches, showFile } from './git.mjs';
 import { matches } from './glob.mjs';
 import { format } from './digest.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, conflictsOutside, ledgerRows, readRows, renderLedger, roadmapEntries, rowLine, sameRows, setRow, shippedLine } from './ledger.mjs';
-import { branchOf, decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
+import { branchOf, contractOf, decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
 import { today } from './records.mjs';
+import { fileStops, migrates, needStops, neededBy, planStops, sharedPaths, wideGlobs } from './stops.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
 const posix = (p) => p.split(path.sep).join('/');
@@ -165,30 +166,99 @@ function remotePlan(root, config, lane) {
 }
 
 /**
- * §4.2: a new or open plan naming a record another open plan names, or two open plans adding migrations. The open
- * plans are the checked-out tree's and each remote lane branch's own; a plan found in both places counts once.
+ * Every lane there is to see, from the checked-out tree, the default branch and the lane branches on origin (`lanes`):
+ * { plans, rows, shipped }, with `plans` a Map of n → { n, plan, status }, `rows` the numbers a ledger row or a roadmap
+ * entry names, and `shipped` those SHIPPED.md has, here or on the default branch. A lane's plan is the one its own
+ * branch holds, since a copy elsewhere is as old as that branch's cut; lane `mine.n`'s is `mine.plan`.
+ */
+function knownLanes(root, config, lanes, mine) {
+  const dir = plansPath(config);
+  const files = ledgerFiles(root, config);
+  const base = defaultRef(root, config.defaultBranch);
+  const at = (ref, name) => showFile(root, ref, `${dir}/${name}`) ?? '';
+  const refs = [...new Set([...(base ? [base] : []), ...lanes.map((l) => l.ref)])];
+  const rows = new Set([
+    ...[readIf(files.readme), ...refs.map((r) => at(r, 'README.md'))].flatMap((text) => readRows(text)),
+    ...[readIf(files.roadmap), ...refs.map((r) => at(r, 'ROADMAP.md'))].flatMap(roadmapEntries),
+  ].map((r) => r.n));
+  const shipped = new Set([readIf(files.shipped), ...(base ? [at(base, 'SHIPPED.md')] : [])].flatMap((text) => readRows(text, SHIPPED_HEADER)).map((r) => r.n));
+  const own = new Map();
+  for (const lane of lanes) {
+    const p = own.has(lane.n) ? null : remotePlan(root, config, lane);
+    if (p) own.set(lane.n, p);
+  }
+  const plans = new Map();
+  for (const { n, plan } of [...listPlans(files.dir), ...own.values(), mine]) plans.set(n, { n, plan, status: statusWord(plan.header.Status) });
+  return { plans, rows, shipped };
+}
+
+/**
+ * §4.2: the plans, open or scoped and not yet open, that name a record or a path this one names, or that add
+ * migrations as it does. A pair where one needs the other, itself or through another lane, never runs at once and is
+ * not named.
  */
 export function overlapWarnings(root, config, n) {
-  const plans = listPlans(path.join(root, config.docs.plans));
-  const mine = plans.find((p) => p.n === n);
+  const mine = listPlans(path.join(root, config.docs.plans)).find((p) => p.n === n);
   if (!mine) throw usage(`no plan D${n}`);
-  const isOpen = (p) => p.n !== n && statusWord(p.plan.header.Status) === 'in progress';
-  const open = plans.filter(isOpen);
-  for (const lane of remoteLanes(root, config)) {
-    if (open.some((p) => p.n === lane.n)) continue;
-    const p = remotePlan(root, config, lane);
-    if (p && isOpen(p)) open.push(p);
-  }
-  open.sort((a, b) => a.n - b.n);
+  const known = knownLanes(root, config, remoteLanes(root, config), mine);
+  const needed = neededBy(known, n);
   const warnings = [];
   const myRecords = linkedRecords(mine.plan.header.Records);
-  for (const o of open) {
-    const shared = linkedRecords(o.plan.header.Records).filter((r) => myRecords.includes(r));
-    if (shared.length) warnings.push(`D${n} and D${o.n} (in progress) both name ${shared.join(', ')}`);
-    const migrates = (p) => /^yes\b/i.test(p.plan.header.Migrations ?? '');
-    if (migrates(mine) && migrates(o)) warnings.push(`D${n} and D${o.n} (in progress) both add migrations`);
+  for (const o of [...known.plans.values()].sort((a, b) => a.n - b.n)) {
+    if (o.n === n || known.shipped.has(o.n) || !['planned', 'in progress'].includes(o.status)) continue;
+    if (needed.has(o.n) || neededBy(known, o.n).has(n)) continue;
+    const pair = `D${n} and D${o.n} (${o.status})`;
+    const records = linkedRecords(o.plan.header.Records).filter((r) => myRecords.includes(r));
+    if (records.length) warnings.push(`${pair} both name ${records.join(', ')}`);
+    const paths = sharedPaths(mine.plan, o.plan);
+    if (paths.length) warnings.push(`${pair} share paths: ${paths.join(', ')}`);
+    if (migrates(mine.plan) && migrates(o.plan)) warnings.push(`${pair} both add migrations`);
   }
   return warnings;
+}
+
+/**
+ * Where a lane is read for its stops: the checkout when it has the lane's branch, uncommitted changes with it; else the
+ * branch on origin, or the local one where origin has none. { plan, decisions, head, tree }, with `head` null when only
+ * a copy of the plan is here; null with no plan anywhere.
+ */
+function laneSource(root, lane, lanes) {
+  if (lane.plan && lane.current === lane.branch) return { plan: lane.plan, decisions: lane.decisions, head: 'HEAD', tree: true };
+  const named = `refs/remotes/origin/${lane.branch}`;
+  const refs = lanes.filter((l) => l.n === lane.n).map((l) => l.ref).sort((a, b) => (b === named) - (a === named));
+  for (const head of [...refs, `refs/heads/${lane.branch}`]) {
+    const text = showFile(root, head, lane.planFile);
+    if (text !== null) return { plan: parsePlan(text), decisions: parseDecisions(showFile(root, head, lane.decisionsFile) ?? ''), head, tree: false };
+  }
+  return lane.plan ? { plan: lane.plan, decisions: lane.decisions, head: null, tree: false } : null;
+}
+
+/**
+ * The reasons a lane must stop before its merge (record 0005, §4.2): { stops, warnings, refused }, the first two as
+ * lines of text; null when the lane has no plan. What cannot be read is a reason. `refused` is a reason in a lane that
+ * is to-merge, or whose `Autonomy:` cannot be read and may be.
+ */
+export function laneStops(root, config, lane) {
+  const lanes = remoteLanes(root, config);
+  const source = laneSource(root, lane, lanes);
+  if (!source) return null;
+  const { plan, head, tree } = source;
+  const contract = contractOf(plan);
+  const at = (line, text) => `${lane.planFile}:${line}: ${text}`;
+  const stops = [...contract.problems.map((p) => at(p.line, p.message)), ...planStops(plan, config).map((s) => at(s.line, s.reason))];
+  for (const d of source.decisions) {
+    if (d.malformed || d.open) stops.push(`${lane.decisionsFile}:${d.line}: ${d.malformed ? 'a line in no known shape' : 'an open decision line'}: ${d.text}`);
+  }
+  const base = defaultRef(root, config.defaultBranch);
+  const files = head && base ? changedPaths(root, base, head, { tree }) : null;
+  if (files) stops.push(...fileStops(plan, config, files));
+  else stops.push(`the files it changes cannot be read: ${head ? `it has no merge base with ${config.defaultBranch}` : `its branch ${lane.branch} is neither here nor on origin`}`);
+  const needs = needStops(knownLanes(root, config, lanes, { n: lane.n, plan }), lane.n);
+  const needsLine = (plan.headerLines.Needs ?? 0) + 1;
+  stops.push(...needs.stops.map((s) => at(needsLine, s)));
+  const warnings = [...wideGlobs(plan, config).map((w) => at(w.line, w.warning)), ...needs.warnings.map((w) => at(needsLine, w))];
+  const mayMerge = contract.autonomy === 'to-merge' || contract.problems.some((p) => p.key === 'Autonomy');
+  return { stops, warnings, refused: mayMerge && stops.length > 0 };
 }
 
 // ---- the ledger's rows -------------------------------------------------------------------------------------

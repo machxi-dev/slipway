@@ -1,0 +1,155 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { normalize } from './config.mjs';
+import { parsePlan } from './plan.mjs';
+import { FIXED_STOP_PATHS, fileStops, meets, planStops, stopPathOf, stopPaths } from './stops.mjs';
+
+const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
+const config = (own) => normalize({ version: 1, tagPrefix: 'x', commands: { check: 'c', 'step-check': 's', gate: 'g' }, ...(own ? { auto: { stopPaths: own } } : {}) });
+
+test('the fixed stop paths are what proves or limits a lane; auto.stopPaths only adds to them', () => {
+  assert.deepEqual(FIXED_STOP_PATHS, [
+    'slipway.config.json',
+    'slipway.budget.json',
+    '.github/workflows/**',
+    '.github/actions/**',
+    'hooks/**',
+    '.claude/hooks/**',
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+  ]);
+  assert.deepEqual(stopPaths(config()), FIXED_STOP_PATHS);
+  assert.deepEqual(stopPaths(config(['db/**'])), [...FIXED_STOP_PATHS, 'db/**']);
+});
+
+test('a path is a stop path when a stop glob holds all of it; a wider glob is not', () => {
+  const c = config(['db/*', '**/*.sql', 'lib/?.js']);
+  for (const [glob, stop] of [
+    ['slipway.config.json', 'slipway.config.json'],
+    ['./slipway.budget.json', 'slipway.budget.json'],
+    ['.github/workflows/**', '.github/workflows/**'],
+    ['.github/workflows/test.yml', '.github/workflows/**'],
+    ['hooks/*.json', 'hooks/**'],
+    ['hooks', 'hooks/**'],
+    ['hooks/', 'hooks/**'],
+    ['.claude\\settings.json', '.claude/settings.json'],
+    ['db/*', 'db/*'],
+    ['src/**/*.sql', '**/*.sql'],
+    ['lib/?.js', 'lib/?.js'],
+  ]) {
+    assert.equal(stopPathOf(c, glob), stop, glob);
+  }
+  for (const glob of ['**', '.github/**', '.claude/**', '*.json', 'db/**', 'src/hooks/**', 'hooks.md', '.claude/settings.md']) assert.equal(stopPathOf(c, glob), null, glob);
+});
+
+test('a stop path that holds only some of a glob does not hold it, at whatever depth or length', () => {
+  for (const [stop, glob] of [
+    ['db/*/*', 'db/**'],
+    ['db/*', 'db/**'],
+    ['db/??.sql', 'db/*.sql'],
+    ['db/?.sql', 'db/*.sql'],
+    ['db/*/*.sql', 'db/**/*.sql'],
+    ['db/*/**', 'db/**/*.sql'],
+  ]) {
+    assert.equal(stopPathOf(config([stop]), glob), null, `${stop} holds ${glob}`);
+  }
+  for (const [stop, glob] of [
+    ['db/**', 'db/**/*.sql'],
+    ['db/**/*.sql', 'db/*/*.sql'],
+    ['db/*.sql', 'db/??.sql'],
+  ]) {
+    assert.equal(stopPathOf(config([stop]), glob), stop, `${stop} holds ${glob}`);
+  }
+});
+
+test('a stop path without a wildcard is a file or a folder; letter case is no matter', () => {
+  const c = config(['db']);
+  for (const p of ['db', 'db/', 'db/schema.sql', 'db/a/**', 'DB/schema.sql']) assert.equal(stopPathOf(c, p), 'db', p);
+  assert.equal(stopPathOf(c, 'dbx/schema.sql'), null);
+  assert.equal(stopPathOf(c, '.claude/Settings.json'), '.claude/settings.json');
+});
+
+test("a step's paths are read past the prose beside them", () => {
+  const reasons = (paths) => planStops(parsePlan(PLAN.replace('- Paths: src/api/**, web/refunds/**', `- Paths: ${paths}`)), config()).map((s) => s.reason);
+  const stop = ["step 2's path slipway.config.json, a stop path"];
+  for (const paths of ['`slipway.config.json` (the auto key)', 'slipway.config.json (the auto key), src/**', '`src/**` and `slipway.config.json`', 'slipway.config.json for the auto key', '`src/**, slipway.config.json`']) {
+    assert.deepEqual(reasons(paths), stop, paths);
+  }
+  assert.deepEqual(reasons('`src/config.mjs` (it reads `slipway.config.json`), `app/(shop)/page.tsx`'), []);
+});
+
+test("braces in a step's paths name each path they stand for", () => {
+  const planOf = (paths) => parsePlan(PLAN.replace('- Paths: src/api/**, web/refunds/**', `- Paths: ${paths}`));
+  const at = (paths) => planStops(planOf(paths), config()).map((s) => s.reason);
+  const both = ['workflows', 'actions'].map((d) => `step 2's path .github/${d}/**, a stop path`);
+  for (const paths of ['`.github/{workflows,actions}/**`', '`.github/{workflows, actions}/**`, `src/**`', '.github/{workflows,actions}/** for CI']) assert.deepEqual(at(paths), both, paths);
+  assert.deepEqual(at('`{src,.claude/{settings,rules}}.json`'), ["step 2's path .claude/settings.json, a stop path"]);
+  const files = (paths, ...names) => fileStops(planOf(paths), config(), names);
+  assert.deepEqual(files('`src/{a,b}/*.mjs`', 'src/a/x.mjs', 'src/b/x.mjs'), []);
+  assert.equal(files('`src/{a,b}/*.mjs`', 'src/c/x.mjs').length, 1);
+  assert.equal(files('`src/**`', 'Src/x.mjs').length, 1, "a path outside is compared letter for letter");
+  assert.deepEqual(files('`app/{id}/page.tsx`', 'app/{id}/page.tsx'), [], 'braces with no comma are a name');
+});
+
+test('two globs meet when one file can have both names', () => {
+  for (const [a, b] of [
+    ['src/**', 'src/a.mjs'],
+    ['src', 'src/a/b.mjs'],
+    ['**/*.sql', 'db/**'],
+    ['src/*.test.mjs', 'src/lane.*'],
+    ['a/**/z', 'a/z'],
+    ['src/?.js', 'SRC/a.js'],
+    ['./src/a.js', 'src\\a.js'],
+  ]) {
+    assert.ok(meets(a, b), `${a} ${b}`);
+    assert.ok(meets(b, a), `${b} ${a}`);
+  }
+  for (const [a, b] of [
+    ['src/lane.mjs', 'src/lane.mjsx'],
+    ['src/build', 'src/build-more/a.mjs'],
+    ['src/*.mjs', 'src/a/b.mjs'],
+    ['src/**/*.mjs', 'src/**/*.sql'],
+    ['src/?.js', 'src/ab.js'],
+  ]) {
+    assert.ok(!meets(a, b), `${a} ${b}`);
+    assert.ok(!meets(b, a), `${b} ${a}`);
+  }
+});
+
+test('a changed file is on a stop path by that file alone, in any letter case', () => {
+  const plan = parsePlan(PLAN.replace('- Paths: src/api/**, web/refunds/**', '- Paths: `**`'));
+  const on = (file, own) => fileStops(plan, config(own), [file]);
+  assert.deepEqual(on('.claude/Settings.json'), ['.claude/Settings.json is changed, and is in .claude/settings.json, a stop path']);
+  assert.deepEqual(on('.claude/hooks'), ['.claude/hooks is changed, and is in .claude/hooks/**, a stop path'], 'a link in the folder’s place');
+  assert.deepEqual(on('db/schema.sql', ['db']), ['db/schema.sql is changed, and is in db, a stop path']);
+  assert.deepEqual(on('src/a.js', ['src/*/**']), [], 'the glob is for files a folder deeper');
+  assert.deepEqual(on('docs/plan/D4.md', ['docs/plan/**']), ['docs/plan/D4.md is changed, and is in docs/plan/**, a stop path'], "a stop path holds the lane's own documents too");
+});
+
+test('a Migrations value that is not a plain no is a stop, and so is a By hand item in any list shape', () => {
+  const stopsOf = (value) => planStops(parsePlan(PLAN.replace('- CI: at-ship\n', `- CI: at-ship\n- Migrations: ${value}\n`)), config());
+  for (const v of ['no', 'none', 'No', 'no <!-- none here -->']) assert.deepEqual(stopsOf(v), [], v);
+  for (const v of ['true', 'adds a table', 'not sure', '']) assert.deepEqual(stopsOf(v), [{ line: 6, reason: `Migrations "${v}", which is not "no"` }], v);
+  assert.deepEqual(stopsOf('yes, one table'), [{ line: 6, reason: 'migrations' }]);
+  for (const item of ['  - [ ] By hand: x', '* [ ] By hand: x', '- [x] **By hand**: x', '1. By hand, x', '- by hand: x']) {
+    const plan = parsePlan(PLAN.replace('is green.\n', `is green.\n${item}\n`));
+    assert.deepEqual(planStops(plan, config()), [{ line: 13, reason: 'a "By hand" item, which only a person can do' }], item);
+  }
+});
+
+test("a plan's text shows a major release, migrations, By hand items and stop paths, each with its line", () => {
+  assert.deepEqual(planStops(parsePlan(PLAN), config()), []);
+  const text = PLAN.replace('- CI: at-ship\n', '- CI: at-ship\n- Release: major\n- Migrations: yes\n')
+    .replace('is green.\n', 'is green.\n- [ ] By hand: a refund in the browser.\n- [ ] The page says "By hand".\n')
+    .replace('- Paths: src/api/**, web/refunds/**', '- Paths: `src/api/**`, `hooks/hooks.json`, `db/schema.sql`, `.github/**`');
+  assert.deepEqual(planStops(parsePlan(text), config(['db/**'])), [
+    { line: 6, reason: 'a major release' },
+    { line: 7, reason: 'migrations' },
+    { line: 15, reason: 'a "By hand" item, which only a person can do' },
+    { line: 31, reason: "step 2's path hooks/hooks.json (in hooks/**), a stop path" },
+    { line: 31,reason: "step 2's path db/schema.sql (in db/**), a stop path" },
+  ]);
+  const none = PLAN.replace('- CI: at-ship\n', '- CI: at-ship\n- Release: minor\n- Migrations: no\n');
+  assert.deepEqual(planStops(parsePlan(none), config()), []);
+});

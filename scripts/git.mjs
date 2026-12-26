@@ -73,6 +73,34 @@ export function changedFiles(cwd, base, ref, dir) {
   return out === null ? null : out.split('\n').filter(Boolean).map((p) => path.posix.basename(p));
 }
 
+/** The default branch's ref to compare a lane with: origin's where there is one, else the local one, else null. */
+export const defaultRef = (cwd, branch) =>
+  [`refs/remotes/origin/${branch}`, `refs/heads/${branch}`].find((ref) => tryGit(cwd, ['rev-parse', '--verify', '-q', ref]) !== null) ?? null;
+
+/** The paths a git command prints with `-z`, or null when it fails. */
+const paths = (cwd, args) => {
+  try {
+    const out = execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
+    return out.split('\0').filter(Boolean);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Every path `ref` changes since its merge base with `base`, from the root: a moved file by its old name and its new
+ * one. With `tree`, for the ref checked out, also what is not committed yet, ignored files aside. Null when git
+ * cannot say, as with no merge base.
+ */
+export function changedPaths(cwd, base, ref, { tree = false } = {}) {
+  const mergeBase = tryGit(cwd, ['merge-base', base, ref]);
+  if (!mergeBase) return null;
+  const diff = ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=dirty'];
+  const found = [paths(cwd, [...diff, mergeBase, ref])];
+  if (tree) found.push(paths(cwd, [...diff, ref]), paths(cwd, ['ls-files', '-z', '--others', '--exclude-standard']));
+  return found.includes(null) ? null : [...new Set(found.flat())].sort();
+}
+
 /** The names of the files in a directory at a ref, by its path from cwd; none when the ref has no such directory. */
 export const listFiles = (cwd, ref, dir) =>
   (tryGit(cwd, ['ls-tree', '--name-only', ref, '--', `${dir}/`]) ?? '')

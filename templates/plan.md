@@ -3,6 +3,8 @@
 - Status: planned
 - Records: {{records}}
 - CI: {{ci}}
+- Autonomy: {{autonomy}}
+- Needs: {{needs}}
 - Branch: `{{branch}}`
 
 {{goal}}
