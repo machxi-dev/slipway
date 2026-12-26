@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { addEntry, findLane, overlapWarnings, overlaps, removeEntry, skillsFor } from './lane.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
 const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
+/** The fixture plan's paths. */
+const PATHS = 'src/refunds/**, src/api/**, web/refunds/**';
 const read = (repo, p) => readFileSync(path.join(repo, p), 'utf8');
 function ready(t) {
   const repo = tempRepo(t);
@@ -152,8 +154,14 @@ test('scope warns when an open lane names the same record, or both add migration
   writeFileSync(path.join(repo, 'docs/plan/D6.md'), PLAN.replace('# D4.', '# D6.').replace('in progress', 'planned').replace('- CI:', '- Migrations: yes\n- CI:'));
   assert.deepEqual(overlapWarnings(repo, config, 6), [
     'D6 and D4 (in progress) both name 0003-money.md, 0005-queue.md',
+    `D6 and D4 (in progress) share paths: ${PATHS}`,
     'D6 and D4 (in progress) both add migrations',
   ]);
+  // Any answer but a plain no is read as a yes, as the stop check reads it (record 0005).
+  writeFileSync(path.join(repo, 'docs/plan/D4.md'), PLAN.replace('- CI:', '- Migrations: adds a table\n- CI:'));
+  assert.equal(overlapWarnings(repo, config, 6).at(-1), 'D6 and D4 (in progress) both add migrations');
+  writeFileSync(path.join(repo, 'docs/plan/D4.md'), PLAN.replace('- CI:', '- Migrations: no\n- CI:'));
+  assert.doesNotMatch(overlapWarnings(repo, config, 6).join('\n'), /migrations/);
 });
 
 test('the overlap warning reads open plans on the remote\'s lane branches', (t) => {
@@ -169,14 +177,179 @@ test('the overlap warning reads open plans on the remote\'s lane branches', (t) 
   write(repo, 'docs/plan/D6.md', migrating(planD(6, 'planned')));
   const expected = [
     'D6 and D4 (in progress) both name 0003-money.md, 0005-queue.md',
+    `D6 and D4 (in progress) share paths: ${PATHS}`,
     'D6 and D4 (in progress) both add migrations',
+    'D6 and D5 (planned) both name 0003-money.md, 0005-queue.md',
+    `D6 and D5 (planned) share paths: ${PATHS}`,
     'D6 and D9 (in progress) both name 0003-money.md, 0005-queue.md',
+    `D6 and D9 (in progress) share paths: ${PATHS}`,
   ];
   assert.deepEqual(overlapWarnings(repo, config, 6), expected);
   write(repo, 'docs/plan/D4.md', migrating(planD(4)));
   assert.deepEqual(overlapWarnings(repo, config, 6), expected, 'found here and on its branch, it counts once');
   const r = slipway(repo, ['lane', 'D6', '--overlap']);
   assert.equal(r.stdout, expected.map((w) => `warning: ${w}\n`).join(''));
+});
+
+/** D<n>'s plan, planned, with its own header lines, no records and one unbuilt step on these paths. */
+const scoped = (n, paths, ...lines) =>
+  [`# D${n}. Lane ${n}`, '', '- Status: planned', '- Records: none', '- CI: off', `- Branch: \`lane/D${n}\``, ...lines, '', 'A goal.', '', '## Steps', '', '### 1. Build', '', '- [ ] Built', '- Done when: a test passes', `- Paths: ${paths}`, ''].join('\n');
+
+test('lane --overlap names scoped lanes that share a path, and is quiet when one needs the other', (t) => {
+  const repo = withOrigin(t);
+  pushBranch(repo, 'lane/D2', { 'docs/plan/D2.md': scoped(2, '`src/api/**`, `lib/{a,b}.mjs`') });
+  pushBranch(repo, 'lane/D3', { 'docs/plan/D3.md': scoped(3, '`src/web/**`') });
+  pushBranch(repo, 'lane/D4', { 'docs/plan/D4.md': scoped(4, '`src/api/**`', '- Needs: D5') });
+  pushBranch(repo, 'lane/D5', { 'docs/plan/D5.md': scoped(5, '`src/api/**`', '- Needs: D6') });
+  pushBranch(repo, 'lane/D7', { 'docs/plan/D7.md': scoped(7, '`src/api/**`').replace('planned', 'shipped 2026-12-01') });
+  const overlap = (...lines) => {
+    write(repo, 'docs/plan/D6.md', scoped(6, '`src/api/refund.mjs`, `lib/*.mjs`, `README.md`', ...lines));
+    const r = slipway(repo, ['lane', 'D6', '--overlap']);
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout;
+  };
+  // D5 needs D6, and so D4 does; a shipped lane is no overlap.
+  assert.equal(overlap(), 'warning: D6 and D2 (planned) share paths: src/api/refund.mjs with src/api/**, lib/*.mjs with lib/a.mjs, lib/*.mjs with lib/b.mjs\n');
+  assert.equal(overlap('- Needs: D2'), '');
+});
+
+/** withOrigin, on lane/D4 with a plan of these header lines and paths, committed; `src/a.mjs` changed. */
+function laneD4(t, paths, ...lines) {
+  const repo = withOrigin(t);
+  git(repo, 'checkout', '-q', '-b', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', scoped(4, paths, ...lines));
+  write(repo, 'src/a.mjs', 'a\n');
+  commit(repo, 'step 1');
+  return repo;
+}
+const commit = (repo, message) => {
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', message);
+};
+const stops = (repo, ...lane) => {
+  const { code, stdout, stderr } = slipway(repo, ['lane', ...lane, '--stops']);
+  assert.equal(stderr, '');
+  return { code, lines: stdout.split('\n').filter(Boolean) };
+};
+
+test("lane --stops names an open decision line, a file outside the plan's paths and a stop path", (t) => {
+  const repo = laneD4(t, '`src/**`', '- Autonomy: to-merge');
+  assert.deepEqual(stops(repo), { code: 0, lines: [] });
+  write(repo, 'docs/plan/D4.decisions.md', '# D4 decisions\n\n- Provisional (D4.1): took A; declined B; overturning costs C.\n- Owed (D4.1): a page. Paid D4.2\n- A note.\n');
+  write(repo, 'lib/x y.mjs', 'x\n');
+  write(repo, 'hooks/hooks.json', '{}\n');
+  commit(repo, 'step 2');
+  const found = [
+    'stop: docs/plan/D4.decisions.md:3: an open decision line: - Provisional (D4.1): took A; declined B; overturning costs C.',
+    'stop: docs/plan/D4.decisions.md:5: a line in no known shape: - A note.',
+    'stop: hooks/hooks.json is changed, and is in hooks/**, a stop path',
+    "stop: lib/x y.mjs is changed, and no step's Paths names it",
+  ];
+  assert.deepEqual(stops(repo), { code: 1, lines: found });
+  // From a checkout of another branch, the lane is read from its branch.
+  git(repo, 'checkout', '-q', 'main');
+  assert.deepEqual(stops(repo, 'D4'), { code: 1, lines: found });
+});
+
+test('lane --stops reads what is moved, deleted, not committed or not in the checkout', (t) => {
+  const repo = withOrigin(t);
+  write(repo, 'hooks/old.mjs', 'a file long enough to be seen as moved\n');
+  write(repo, 'lib/gone.mjs', 'x\n');
+  commit(repo, 'files');
+  git(repo, 'push', '-q', 'origin', 'main');
+  git(repo, 'checkout', '-q', '-b', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', scoped(4, 'src/**', '- Autonomy: to-merge'));
+  mkdirSync(path.join(repo, 'src'));
+  git(repo, 'mv', 'hooks/old.mjs', 'src/old.mjs');
+  git(repo, 'rm', '-q', 'lib/gone.mjs');
+  commit(repo, 'move');
+  const moved = ['stop: hooks/old.mjs is changed, and is in hooks/**, a stop path', "stop: lib/gone.mjs is changed, and no step's Paths names it"];
+  assert.deepEqual(stops(repo), { code: 1, lines: moved });
+  write(repo, 'slipway.budget.json', '{}\n');
+  write(repo, 'new.txt', 'x\n');
+  assert.deepEqual(stops(repo).lines, [...moved, "stop: new.txt is changed, and no step's Paths names it", 'stop: slipway.budget.json is changed, and is a stop path']);
+  git(repo, 'checkout', '-q', '--', 'slipway.budget.json');
+  rmSync(path.join(repo, 'new.txt'));
+  // Where origin has the branch, that is what would merge, and a session elsewhere reads it.
+  git(repo, 'push', '-q', 'origin', 'lane/D4');
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'branch', '-q', '-D', 'lane/D4');
+  assert.deepEqual(stops(repo, 'D4'), { code: 1, lines: moved });
+  // A copy of the plan with no branch to read its changes from is no proof that there are none.
+  git(repo, 'push', '-q', 'origin', '--delete', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', scoped(4, 'src/**', '- Autonomy: to-merge'));
+  assert.deepEqual(stops(repo, 'D4'), { code: 1, lines: ['stop: the files it changes cannot be read: its branch lane/D4 is neither here nor on origin'] });
+  const none = slipway(repo, ['lane', 'D5', '--stops']);
+  assert.equal(none.code, 2);
+  assert.match(none.stderr, /D5 has no plan at docs\/plan\/D5\.md/);
+  assert.equal(slipway(repo, ['lane', 'D4', '--stops', '--overlap']).code, 2);
+});
+
+test("lane --stops leaves out the lane's own documents and what a merge of the default branch brought", (t) => {
+  const repo = laneD4(t, '`src/**`', '- Autonomy: to-merge');
+  write(repo, 'docs/plan/D4.md', read(repo, 'docs/plan/D4.md').replace('- Records: none', '- Records: [0003](../adr/0003-money.md)'));
+  for (const f of ['docs/plan/D4.decisions.md', 'docs/plan/README.md', 'docs/adr/0003-money.md', 'docs/adr/README.md', 'docs/rules/general.md']) write(repo, f, '# Changed\n');
+  commit(repo, 'documents');
+  git(repo, 'checkout', '-q', 'main');
+  write(repo, 'hooks/hooks.json', '{}\n');
+  write(repo, 'lib/theirs.mjs', 'x\n');
+  commit(repo, 'another lane');
+  git(repo, 'push', '-q', 'origin', 'main');
+  git(repo, 'checkout', '-q', 'lane/D4');
+  assert.deepEqual(stops(repo), { code: 0, lines: [] }, 'behind the default branch');
+  git(repo, 'merge', '-q', '--no-edit', 'main');
+  assert.deepEqual(stops(repo), { code: 0, lines: [] }, 'and after merging it in');
+  // A record the plan does not name is not its own; what the lane does to a merged file is.
+  write(repo, 'docs/adr/0009-other.md', '# 0009. Other\n');
+  write(repo, 'hooks/hooks.json', '{ }\n');
+  commit(repo, 'more');
+  assert.deepEqual(stops(repo).lines, ["stop: docs/adr/0009-other.md is changed, and no step's Paths names it", 'stop: hooks/hooks.json is changed, and is in hooks/**, a stop path']);
+});
+
+test('lane --stops exits 1 for a to-merge lane with a reason and 0 for a to-ready one', (t) => {
+  const repo = laneD4(t, '`src/**`, `.github/**`', '- Migrations: yes', '- Autonomy: to-merge');
+  const reason = 'stop: docs/plan/D4.md:7: migrations';
+  const wide = "warning: docs/plan/D4.md:18: step 1's path .github/** may reach a stop path: .github/workflows/**, .github/actions/**";
+  const text = read(repo, 'docs/plan/D4.md');
+  const as = (from, to) => {
+    write(repo, 'docs/plan/D4.md', text.replace(from, to));
+    return stops(repo);
+  };
+  assert.deepEqual(stops(repo), { code: 1, lines: [reason, wide] });
+  assert.deepEqual(as('to-merge', 'to-ready'), { code: 0, lines: [reason, wide] });
+  assert.deepEqual(as('to-merge', 'off'), { code: 0, lines: [reason, wide] });
+  assert.deepEqual(as('- Migrations: yes', '- Migrations: no'), { code: 0, lines: [wide] }, 'a warning alone');
+  assert.deepEqual(as('- [ ] Built', '- [x] Built'), { code: 1, lines: [reason] }, 'once a step is built, its files tell');
+  // A value that cannot be read may have been meant as to-merge.
+  assert.deepEqual(as('Autonomy: to-merge', 'Autonomy: to-main'), { code: 1, lines: ['stop: docs/plan/D4.md:8: Autonomy must be one of off, to-ready, to-merge', reason, wide] });
+});
+
+test('lane --stops names a need that is unknown, circular or not to-merge', (t) => {
+  const repo = laneD4(t, '`src/**`', '- Autonomy: to-merge', '- Needs: D2, D3, D5, D6, D8, D9');
+  const at = 'docs/plan/D4.md:8:';
+  assert.deepEqual(stops(repo), { code: 1, lines: ['D2', 'D3', 'D5', 'D6', 'D8', 'D9'].map((d) => `stop: ${at} it needs ${d}, which no ledger row, plan or shipped row names`) });
+  // main has moved on since the lane was cut: D2 has shipped there. D8 is a row on another lane's branch.
+  git(repo, 'checkout', '-q', 'main');
+  write(repo, 'docs/plan/SHIPPED.md', `${read(repo, 'docs/plan/SHIPPED.md').trimEnd()}\n| D2 | Two | 2026-12-01 | |\n`);
+  commit(repo, 'ship D2');
+  git(repo, 'push', '-q', 'origin', 'main');
+  const roadmap = read(repo, 'docs/plan/ROADMAP.md').replace('## Candidates', '### D8 — Eight\n\n## Candidates');
+  pushBranch(repo, 'lane/D3', { 'docs/plan/D3.md': scoped(3, 'a', '- Autonomy: to-ready'), 'docs/plan/ROADMAP.md': roadmap });
+  pushBranch(repo, 'lane/D5', { 'docs/plan/D5.md': scoped(5, 'a') });
+  pushBranch(repo, 'lane/D6', { 'docs/plan/D6.md': scoped(6, 'a', '- Autonomy: to-merge') });
+  pushBranch(repo, 'lane/D9', { 'docs/plan/D9.md': scoped(9, 'a', '- Autonomy: to-merge') });
+  git(repo, 'checkout', '-q', 'lane/D4');
+  const waits = [
+    `warning: ${at} it needs D3, which is to-ready; this lane waits until the operator ships that one`,
+    `warning: ${at} it needs D5, which is off; this lane waits until the operator ships that one`,
+    `warning: ${at} it needs D8, which has no plan yet; this lane waits until that one has shipped`,
+  ];
+  assert.deepEqual(stops(repo), { code: 0, lines: waits });
+  // A circle, through another lane, on the branches origin has.
+  pushBranch(repo, 'lane/D10', { 'docs/plan/D10.md': scoped(10, 'a', '- Autonomy: to-merge', '- Needs: D4') });
+  git(repo, 'checkout', '-q', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', read(repo, 'docs/plan/D4.md').replace(/- Needs: .*/, '- Needs: D9, D10'));
+  assert.deepEqual(stops(repo), { code: 1, lines: [`stop: ${at} its needs go in a circle: D4, D10, D4`] });
 });
 
 test('a row is never lost when SHIPPED.md cannot take it', (t) => {

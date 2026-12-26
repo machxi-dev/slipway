@@ -1,7 +1,8 @@
 // The reasons a lane must stop before its merge, decided by script and not by Claude (record 0005, docs/design.md §4.2).
 import path from 'node:path';
+import { digestFiles } from './config.mjs';
 import { isGlob, matches } from './glob.mjs';
-import { headerValue } from './plan.mjs';
+import { contractOf, headerValue, linkedRecords } from './plan.mjs';
 
 /** What proves or limits a lane: no lane that changes one merges alone, and no config takes one out. */
 export const FIXED_STOP_PATHS = [
@@ -39,43 +40,193 @@ const holds = (stop, glob) => {
   return samples(glob.toLowerCase()).every((file) => stops.some((s) => matches(s, file)));
 };
 
+/** A path as git writes it: forward slashes, no `./` and no slash at the end. */
+const plain = (p) => path.posix.normalize(p.replaceAll('\\', '/')).replace(/\/$/, '');
+
 /**
  * The stop path that holds everything a path or glob names, or null: `hooks/*.mjs` is in `hooks/**`, and `.github/**`,
  * which only might reach a workflow, is in none.
  */
 export function stopPathOf(config, glob) {
-  const plain = path.posix.normalize(glob.replaceAll('\\', '/')).replace(/\/$/, '');
-  return stopPaths(config).find((stop) => readings(plain).some((r) => holds(stop, r))) ?? null;
+  return stopPaths(config).find((stop) => readings(plain(glob)).some((r) => holds(stop, r))) ?? null;
+}
+
+/** The stop path a changed file is on, or null. A link or a file in the place of a stop path's folder is on it too. */
+function stopPathOfFile(config, file) {
+  const f = file.toLowerCase();
+  return stopPaths(config).find((stop) => readings(stop.toLowerCase()).some((s) => s === `${f}/**` || matches(s, f))) ?? null;
+}
+
+/** Whether two sequences with wildcards can stand for the same one: `many` says an element is any run, `same` that two may be equal. */
+function meet(a, b, many, same) {
+  const t = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(false));
+  for (let i = a.length; i >= 0; i--) {
+    for (let j = b.length; j >= 0; j--) {
+      const inA = i < a.length;
+      const inB = j < b.length;
+      t[i][j] =
+        (!inA && !inB) ||
+        (inA && many(a[i]) && (t[i + 1][j] || (inB && t[i][j + 1]))) ||
+        (inB && many(b[j]) && (t[i][j + 1] || (inA && t[i + 1][j]))) ||
+        (inA && inB && same(a[i], b[j]) && t[i + 1][j + 1]);
+    }
+  }
+  return t[0][0];
+}
+const segmentsMeet = (p, q) => meet([...p], [...q], (c) => c === '*', (c, d) => c === d || c === '?' || d === '?');
+const globsMeet = (a, b) => meet(a.split('/'), b.split('/'), (s) => s === '**', segmentsMeet);
+
+/** True when two paths or globs can name one file, letter case aside. */
+export function meets(a, b) {
+  const all = (p) => readings(plain(p).toLowerCase());
+  return all(a).some((x) => all(b).some((y) => globsMeet(x, y)));
+}
+
+/** `a/{b,c}/**` as `a/b/**` and `a/c/**`; braces with no comma are part of a name. */
+function unbrace(glob) {
+  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(glob);
+  return m ? m[2].split(',').flatMap((x) => unbrace(`${m[1]}${x}${m[3]}`)) : [glob];
 }
 
 /**
  * The paths a step's `Paths:` value names, prose aside: what stands in backticks, and outside them each entry and its
- * first word. A note in brackets after an entry names none.
+ * first word. A note in brackets after an entry names none, and braces name each path they stand for.
  */
 function namedPaths(value = '') {
-  const text = value.replace(/\s\([^)]*\)/g, '');
-  const entries = (s) => s.split(/[,;]/).map((p) => p.trim()).filter(Boolean);
+  const text = value.replace(/\s\([^)]*\)/g, '').replace(/\{[^{}]*\}/g, (g) => g.replace(/\s/g, ''));
+  // Split at commas and semicolons, those inside braces aside.
+  const entries = (s) =>
+    (s.match(/(?:\{(?:[^{}]|\{[^{}]*\})*\}|[^,;])+/g) ?? [])
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .flatMap(unbrace);
   const quoted = [...text.matchAll(/`([^`]+)`/g)].flatMap((m) => entries(m[1]));
   const bare = entries(text.replace(/`[^`]*`/g, ',')).flatMap((p) => [p, p.split(/\s/)[0]]);
   return [...new Set([...quoted, ...bare])];
 }
+
+/** The globs some steps name, for comparing: an entry with prose after its first word counts by that word alone. */
+function stepGlobs(steps) {
+  const all = [...new Set(steps.flatMap((s) => namedPaths(s.fields.Paths)).map(plain))];
+  return all.filter((g) => !/\s/.test(g) || !all.includes(plain(g.split(/\s/)[0])));
+}
+
+/** Whether a plan adds migrations. Any answer but a plain no is read as a yes. */
+export const migrates = (plan) => !/^(no|none)$/i.test(headerValue(plan, 'Migrations') ?? 'no');
 
 /** The reasons to stop that a plan's own text shows: [{ line, reason }], line 1-based. */
 export function planStops(plan, config) {
   const stops = [];
   const header = (key) => plan.headerLines[key] + 1;
   if (/^major\b/i.test(headerValue(plan, 'Release') ?? '')) stops.push({ line: header('Release'), reason: 'a major release' });
-  // Any answer but a plain no is read as a yes: a lane is not merged alone on a value nobody can read.
-  const migrations = headerValue(plan, 'Migrations');
-  if (migrations !== null && !/^(no|none)$/i.test(migrations)) {
+  // A lane is not merged alone on a value nobody can read.
+  if (migrates(plan)) {
+    const migrations = headerValue(plan, 'Migrations');
     stops.push({ line: header('Migrations'), reason: /^yes\b/i.test(migrations) ? 'migrations' : `Migrations "${migrations}", which is not "no"` });
   }
   for (const line of plan.byHand) stops.push({ line: line + 1, reason: 'a "By hand" item, which only a person can do' });
   for (const step of plan.steps) {
-    for (const glob of namedPaths(step.fields.Paths)) {
+    for (const glob of stepGlobs([step])) {
       const stop = stopPathOf(config, glob);
       if (stop) stops.push({ line: step.fieldLines.Paths + 1, reason: `step ${step.k}'s path ${glob}${stop === glob ? '' : ` (in ${stop})`}, a stop path` });
     }
   }
   return stops;
+}
+
+/**
+ * Before anything is built, a step's globs that only may reach a stop path: [{ line, warning }]. Once a step is built,
+ * the changed files show what was reached.
+ */
+export function wideGlobs(plan, config) {
+  if (plan.steps.some((s) => s.built)) return [];
+  return plan.steps.flatMap((step) =>
+    stepGlobs([step]).flatMap((glob) => {
+      const reached = stopPathOf(config, glob) ? [] : stopPaths(config).filter((stop) => meets(stop, glob));
+      return reached.length ? [{ line: step.fieldLines.Paths + 1, warning: `step ${step.k}'s path ${glob} may reach a stop path: ${reached.join(', ')}` }] : [];
+    }),
+  );
+}
+
+/**
+ * The reasons to stop among the files a lane changes: one on a stop path, and one that no step's `Paths:` names. The
+ * lane's own documents need no step to name them: the plans folder, the records the plan links and their index, and
+ * what `slipway digest` writes. A path is compared with `Paths:` letter for letter, since git's paths are exact.
+ */
+export function fileStops(plan, config, files) {
+  const named = plan.steps.flatMap((s) => namedPaths(s.fields.Paths)).flatMap((p) => readings(plain(p)));
+  const plans = plain(config.docs.plans);
+  const records = plain(config.docs.records);
+  const links = [plan.header.Records, ...plan.steps.map((s) => s.fields.Records)].flatMap((r) => linkedRecords(r));
+  const own = new Set([...['README.md', ...links].map((f) => `${records}/${f}`), ...digestFiles(config)]);
+  return files.flatMap((file) => {
+    const stop = stopPathOfFile(config, file);
+    if (stop) return [`${file} is changed, and is ${stop === file ? '' : `in ${stop}, `}a stop path`];
+    if (own.has(file) || file.startsWith(`${plans}/`) || named.some((g) => matches(g, file))) return [];
+    return [`${file} is changed, and no step's Paths names it`];
+  });
+}
+
+/** The paths two plans both name, as text: the glob, or the two globs that can name one file. */
+export function sharedPaths(a, b) {
+  const theirs = stepGlobs(b.steps);
+  return stepGlobs(a.steps).flatMap((x) => (theirs.includes(x) ? [x] : theirs.filter((y) => meets(x, y)).map((y) => `${x} with ${y}`)));
+}
+
+/** The lanes a lane needs that have not shipped. `known` is { plans: Map of n → { plan, status }, rows, shipped }. */
+const openNeeds = (known, n) => {
+  const p = known.plans.get(n);
+  return p && p.status !== 'shipped' && !known.shipped.has(n) ? contractOf(p.plan).needs.filter((m) => !known.shipped.has(m)) : [];
+};
+
+/** Every lane that must ship before lane n does, through the lanes it needs. */
+export function neededBy(known, n) {
+  const seen = new Set();
+  const walk = (m) => {
+    for (const need of openNeeds(known, m)) {
+      if (seen.has(need)) continue;
+      seen.add(need);
+      walk(need);
+    }
+  };
+  walk(n);
+  return seen;
+}
+
+/** The first circle a lane's needs run into, as its lanes in order with the first again at the end, or null. */
+function circle(known, n) {
+  const done = new Set();
+  const walk = (m, trail) => {
+    if (trail.includes(m)) return [...trail.slice(trail.indexOf(m)), m];
+    if (done.has(m)) return null;
+    for (const need of openNeeds(known, m)) {
+      const found = walk(need, [...trail, m]);
+      if (found) return found;
+    }
+    done.add(m);
+    return null;
+  };
+  return walk(n, []);
+}
+
+/**
+ * What lane n's `Needs:` shows: { stops, warnings }, as text. A need nothing names and a circle are reasons to stop,
+ * since neither ever ships; one that waits for the operator is a warning.
+ */
+export function needStops(known, n) {
+  const stops = [];
+  const warnings = [];
+  for (const m of openNeeds(known, n)) {
+    const need = known.plans.get(m);
+    if (!need) {
+      if (known.rows.has(m)) warnings.push(`it needs D${m}, which has no plan yet; this lane waits until that one has shipped`);
+      else stops.push(`it needs D${m}, which no ledger row, plan or shipped row names`);
+      continue;
+    }
+    const { autonomy } = contractOf(need.plan);
+    if (need.status !== 'shipped' && autonomy !== 'to-merge') warnings.push(`it needs D${m}, which is ${autonomy}; this lane waits until the operator ships that one`);
+  }
+  const round = circle(known, n);
+  if (round) stops.push(`its needs go in a circle: ${round.map((m) => `D${m}`).join(', ')}`);
+  return { stops, warnings };
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalize } from './config.mjs';
 import { parsePlan } from './plan.mjs';
-import { FIXED_STOP_PATHS, planStops, stopPathOf, stopPaths } from './stops.mjs';
+import { FIXED_STOP_PATHS, fileStops, meets, planStops, stopPathOf, stopPaths } from './stops.mjs';
 
 const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
 const config = (own) => normalize({ version: 1, tagPrefix: 'x', commands: { check: 'c', 'step-check': 's', gate: 'g' }, ...(own ? { auto: { stopPaths: own } } : {}) });
@@ -77,6 +77,54 @@ test("a step's paths are read past the prose beside them", () => {
     assert.deepEqual(reasons(paths), stop, paths);
   }
   assert.deepEqual(reasons('`src/config.mjs` (it reads `slipway.config.json`), `app/(shop)/page.tsx`'), []);
+});
+
+test("braces in a step's paths name each path they stand for", () => {
+  const planOf = (paths) => parsePlan(PLAN.replace('- Paths: src/api/**, web/refunds/**', `- Paths: ${paths}`));
+  const at = (paths) => planStops(planOf(paths), config()).map((s) => s.reason);
+  const both = ['workflows', 'actions'].map((d) => `step 2's path .github/${d}/**, a stop path`);
+  for (const paths of ['`.github/{workflows,actions}/**`', '`.github/{workflows, actions}/**`, `src/**`', '.github/{workflows,actions}/** for CI']) assert.deepEqual(at(paths), both, paths);
+  assert.deepEqual(at('`{src,.claude/{settings,rules}}.json`'), ["step 2's path .claude/settings.json, a stop path"]);
+  const files = (paths, ...names) => fileStops(planOf(paths), config(), names);
+  assert.deepEqual(files('`src/{a,b}/*.mjs`', 'src/a/x.mjs', 'src/b/x.mjs'), []);
+  assert.equal(files('`src/{a,b}/*.mjs`', 'src/c/x.mjs').length, 1);
+  assert.equal(files('`src/**`', 'Src/x.mjs').length, 1, "a path outside is compared letter for letter");
+  assert.deepEqual(files('`app/{id}/page.tsx`', 'app/{id}/page.tsx'), [], 'braces with no comma are a name');
+});
+
+test('two globs meet when one file can have both names', () => {
+  for (const [a, b] of [
+    ['src/**', 'src/a.mjs'],
+    ['src', 'src/a/b.mjs'],
+    ['**/*.sql', 'db/**'],
+    ['src/*.test.mjs', 'src/lane.*'],
+    ['a/**/z', 'a/z'],
+    ['src/?.js', 'SRC/a.js'],
+    ['./src/a.js', 'src\\a.js'],
+  ]) {
+    assert.ok(meets(a, b), `${a} ${b}`);
+    assert.ok(meets(b, a), `${b} ${a}`);
+  }
+  for (const [a, b] of [
+    ['src/lane.mjs', 'src/lane.mjsx'],
+    ['src/build', 'src/build-more/a.mjs'],
+    ['src/*.mjs', 'src/a/b.mjs'],
+    ['src/**/*.mjs', 'src/**/*.sql'],
+    ['src/?.js', 'src/ab.js'],
+  ]) {
+    assert.ok(!meets(a, b), `${a} ${b}`);
+    assert.ok(!meets(b, a), `${b} ${a}`);
+  }
+});
+
+test('a changed file is on a stop path by that file alone, in any letter case', () => {
+  const plan = parsePlan(PLAN.replace('- Paths: src/api/**, web/refunds/**', '- Paths: `**`'));
+  const on = (file, own) => fileStops(plan, config(own), [file]);
+  assert.deepEqual(on('.claude/Settings.json'), ['.claude/Settings.json is changed, and is in .claude/settings.json, a stop path']);
+  assert.deepEqual(on('.claude/hooks'), ['.claude/hooks is changed, and is in .claude/hooks/**, a stop path'], 'a link in the folder’s place');
+  assert.deepEqual(on('db/schema.sql', ['db']), ['db/schema.sql is changed, and is in db, a stop path']);
+  assert.deepEqual(on('src/a.js', ['src/*/**']), [], 'the glob is for files a folder deeper');
+  assert.deepEqual(on('docs/plan/D4.md', ['docs/plan/**']), ['docs/plan/D4.md is changed, and is in docs/plan/**, a stop path'], "a stop path holds the lane's own documents too");
 });
 
 test('a Migrations value that is not a plain no is a stop, and so is a By hand item in any list shape', () => {
