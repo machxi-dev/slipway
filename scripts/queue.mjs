@@ -11,7 +11,7 @@ import { needStops } from './stops.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
 /** On one line, and without what a terminal would act on. */
-const plain = (text) => text.replace(/[\u0000-\u0020\u007f-\u009f]+/g, ' ').trim();
+export const plain = (text) => text.replace(/[\u0000-\u0020\u007f-\u009f]+/g, ' ').trim();
 
 // ---- the log -----------------------------------------------------------------------------------------------
 
@@ -20,10 +20,17 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
 
 /**
  * Every event the log holds, in order: { at, lane, event, ... }, where `event` is
- * - `session`, before one starts: { id, kind, cap }, `kind` being `step`, `fix`, `fit` or `ship`;
+ * - `stage`, around what the runner itself does in the worktree: { stage, done }, `stage` being `worktree`, `open` or
+ *   `merge-in`, and `done` false before it and true after. Where it ends the log, a run was cut off in it;
+ * - `session`, before one starts: { id, kind, cap, head }, `kind` being `step`, `review`, `fix`, `fit` or `ship`, with
+ *   `step` its number, or `cause`, `red` or `merge`, for a fix;
  * - `session-end`: { id, ended, cost };
- * - `proof`, a green gate, with CI where the lane has it: { head };
- * - `stop`: { head, reason };
+ * - `fit`, a plan judged to fit still: { main }, the default branch's commit it was judged against;
+ * - `gate`, a green gate alone: { head, ms };
+ * - `proof`, a green gate, with CI where the lane has it: { head, ms, ci };
+ * - `stop`: { head, reason, decide }, with `words`, what a session said, `security`, the review comments' lines that
+ *   told of a finding, and `fit`, the default branch's commit the plan does not fit;
+ * - `told`: the notice of the proof or the stop before it was given;
  * - `merge`, one per stage it reached: { stage, head }. The first records the ship commit's hash as soon as the ship
  *   session has pushed it, and again when a fix-forward moves the branch: it alone says that the commit is the runner's.
  *
@@ -118,7 +125,7 @@ function standing({ lane, known, events, head, named, began }) {
   const { stops } = needStops(known, n);
   if (stops.length) return at('stopped', stops);
 
-  const own = events.filter((e) => e.lane === n);
+  const own = events.filter((e) => e.lane === n && e.event !== 'told');
   const last = own.at(-1);
   // What came after a stop, as a run that named the lane, has taken its place.
   if (last?.event === 'stop' && last.head === head && !(named.includes(n) && events.indexOf(last) < began)) {
@@ -205,14 +212,17 @@ export function queueLines(queue, max) {
   return [...lines, ...queue.filter((l) => !order.includes(l)).flatMap((l) => [told(l), ...details(l)])];
 }
 
+/** The queue of one run: the lanes named are the whole of it, and each has to be there. */
+export function runQueue(root, config, { named = [], ...options } = {}) {
+  const queue = laneQueue(root, config, { named, ...options });
+  for (const n of named) if (!queue.some((l) => l.n === n)) throw usage(`D${n} has no plan on a lane branch on origin that is still to merge`);
+  return named.length ? queue.filter((l) => named.includes(l.n)) : queue;
+}
+
 /** `slipway auto --dry-run`: the lines to print. It takes no lock and writes nothing but the refs its fetch brings. */
 export function dryRun(root, { named = [], max } = {}) {
   const branches = remoteBranches(root);
-  const config = defaultConfig(root);
-  const queue = laneQueue(root, config, { named, branches });
-  for (const n of named) if (!queue.some((l) => l.n === n)) throw usage(`D${n} has no plan on a lane branch on origin that is still to merge`);
-  // Lanes that are named are the whole run.
-  return queueLines(named.length ? queue.filter((l) => named.includes(l.n)) : queue, max);
+  return queueLines(runQueue(root, defaultConfig(root), { named, branches }), max);
 }
 
 /** Take the runner's lock, or refuse: one runner to a clone. Resolves to the release function. */

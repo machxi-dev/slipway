@@ -90,6 +90,12 @@ export const sessionList = (config) => ({
   ],
 });
 
+/** The list of a session that only reads: git's commands that print, and no tool that writes a file. */
+export const readOnlyList = (config) => ({
+  allow: ['git diff', 'git log', 'git show', 'git status'].flatMap(rules),
+  deny: [...sessionList(config).deny, 'Edit', 'Write', 'NotebookEdit', 'Bash(git *--output*)'],
+});
+
 /**
  * The arguments a session starts with. The prompt is not one of them: it goes in on standard input. `files` is a folder
  * outside the checkout it may write to, for a commit's message or a comment's text.
@@ -320,14 +326,16 @@ async function stopTree(child, exited) {
  * `ended` is `done`, `sign-in`, `plan-limit`, `spend-limit`, `crash`, or `stopped` when this process was told to end.
  * `done` says that Claude finished, not that the work is good. `cost` is in US dollars, the whole cap when unknown.
  * `waits` counts the lane's waits for the plan limit, the `waits` given included: a second one ends the session.
- * `onWait({ type, resetsAt })` is called once, when the first one starts.
+ * `onWait({ type, resetsAt })` is called once, when the first one starts, and `onStart(pid)` when the session has started.
+ * `prompt` is text, or a function that is given the session's own folder, may put a file in it, and returns the text.
  */
 export async function runSession(options) {
   const { cap } = options;
   if (!(Number.isFinite(cap) && cap > 0)) throw new Error(`a session needs a cap above 0, not ${cap}`);
   const files = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'slipway-files-')));
   try {
-    return await watchSession({ ...options, files });
+    const prompt = typeof options.prompt === 'function' ? options.prompt(files) : options.prompt;
+    return await watchSession({ ...options, prompt, files });
   } finally {
     try {
       rmSync(files, { recursive: true, force: true, maxRetries: 3 });
@@ -335,11 +343,12 @@ export async function runSession(options) {
   }
 }
 
-async function watchSession({ cwd, prompt, cap, list, files, pluginRoot, waits = 0, onWait = () => {}, env: base = process.env }) {
+async function watchSession({ cwd, prompt, cap, list, files, pluginRoot, waits = 0, onWait = () => {}, onStart = () => {}, env: base = process.env }) {
   const env = sessionEnv(pluginRoot, base);
   const { file, args } = claudeCommand(env);
   const posix = process.platform !== 'win32';
   const child = spawn(file, [...args, ...sessionArgs({ pluginRoot, cap, list, files })], { cwd, env, stdio: 'pipe', detached: posix, windowsHide: true });
+  if (child.pid !== undefined) onStart(child.pid);
 
   const state = newState(waits);
   const told = [];

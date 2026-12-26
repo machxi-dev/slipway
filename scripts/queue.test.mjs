@@ -6,7 +6,7 @@ import { loadConfig } from './config.mjs';
 import { RUNNER_LOCK, acquire, lockPath } from './lock.mjs';
 import { parsePlan } from './plan.mjs';
 import { defaultConfig, laneQueue, leftToSpend, logEvent, logPath, nextLane, readLog, runOrder, spent } from './queue.mjs';
-import { git, slipway, tempRepo } from './testing.mjs';
+import { fakeClaude, git, slipway, tempRepo } from './testing.mjs';
 
 const write = (repo, p, text) => {
   mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
@@ -216,7 +216,12 @@ test('a to-ready lane is ready once the head it has is proved', (t) => {
   const other = lane(repo, 3, MERGE);
   logEvent(repo, { lane: 2, event: 'proof', head });
   logEvent(repo, { lane: 3, event: 'proof', head: other });
+  // That the operator was told of it changes nothing, as it does not of a stop.
+  logEvent(repo, { lane: 2, event: 'told' });
   assert.deepEqual(states(repo), { D2: 'ready', D3: 'start' }, 'a to-merge lane goes on to its ship');
+  logEvent(repo, { lane: 3, event: 'stop', head: other, reason: 'red' });
+  logEvent(repo, { lane: 3, event: 'told' });
+  assert.equal(states(repo).D3, 'stopped');
   push(repo, 'lane/D2', { 'src/d2/a.mjs': 'a\n' });
   assert.equal(states(repo).D2, 'start');
 });
@@ -296,7 +301,8 @@ test('a second runner in the clone is refused', async (t) => {
   assert.match(second.stderr, /another slipway auto runs in this clone: the lock is held by "slipway auto" \(pid \d+/);
   assert.equal(slipway(repo, ['auto', '--dry-run']).code, 0, 'which reads, and takes no lock');
   release();
-  assert.match(slipway(repo, ['auto']).stderr, /running the queue comes with the next step/);
+  // Free again, and given back by a run that ends at once.
+  assert.match(slipway(repo, ['auto'], { env: fakeClaude(t, { version: '2.1.0' }).env }).stderr, /Claude Code 2\.1\.0 is older/);
   assert.equal(existsSync(lockPath(repo, RUNNER_LOCK)), false);
   // A lane's worktree is no place to start it from.
   const other = path.join(path.dirname(repo), 'repo-D1');

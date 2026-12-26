@@ -71,9 +71,10 @@ function planBranch(root, config, lane) {
 
 /**
  * Make (or reuse) the lane's worktree. Returns { path, branch, created, copied, skipped, setup }, where setup
- * is the lane.setup exit code, or null when it did not run. `log` receives progress lines.
+ * is the lane.setup exit code, or null when it did not run. `log` receives progress lines. `again` copies the files
+ * and runs lane.setup in a worktree that is there already, for one whose making was cut short or whose setup failed.
  */
-export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } = {}) {
+export function makeWorktree(root, config, arg, { pluginRoot, log = () => {}, again = false } = {}) {
   const found = findLane(root, config, arg);
   // Run from a checkout without the lane's plan, as the main checkout on the default branch: the plan on a branch says.
   const lane = found.plan ? found : { ...found, branch: planBranch(root, config, found) };
@@ -85,20 +86,21 @@ export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } =
     const top = git(dir, ['rev-parse', '--show-toplevel']);
     if (head.status !== 0 || path.resolve(top.stdout.trim()) !== path.resolve(dir)) throw usage(`${dir} exists and is not a worktree; move it aside`);
     if (head.stdout.trim() !== lane.branch) throw usage(`${dir} is a worktree on ${head.stdout.trim()}, not ${lane.branch}`);
-    return out;
+    if (!again) return out;
+  } else {
+    let args;
+    if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) args = [dir, lane.branch];
+    else if (ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${lane.branch}`])) args = ['-b', lane.branch, dir, `origin/${lane.branch}`];
+    else {
+      // A new lane starts from the default branch, never from whatever this checkout has.
+      const from = ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${config.defaultBranch}`]) ? `origin/${config.defaultBranch}` : config.defaultBranch;
+      args = ['-b', lane.branch, '--no-track', dir, from];
+    }
+    const r = git(root, ['worktree', 'add', '-q', ...args]);
+    if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
+    out.created = true;
+    log(`worktree ${dir} on ${lane.branch}`);
   }
-  let args;
-  if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) args = [dir, lane.branch];
-  else if (ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${lane.branch}`])) args = ['-b', lane.branch, dir, `origin/${lane.branch}`];
-  else {
-    // A new lane starts from the default branch, never from whatever this checkout has.
-    const from = ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${config.defaultBranch}`]) ? `origin/${config.defaultBranch}` : config.defaultBranch;
-    args = ['-b', lane.branch, '--no-track', dir, from];
-  }
-  const r = git(root, ['worktree', 'add', '-q', ...args]);
-  if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
-  out.created = true;
-  log(`worktree ${dir} on ${lane.branch}`);
   // Files the lane needs that git does not carry; named, never printed (§14).
   for (const f of config.lane.copy) {
     const from = path.join(main, f);

@@ -55,8 +55,9 @@ export function signalTree(child, sig) {
 /**
  * Run command `name` with extra `args`, from the repository root. Resolves to the exit code.
  * Throws an Error with code EUSAGE for an unknown name, ELOCKED when the lock cannot be had in time.
+ * `output` is an open file's descriptor that takes what the command prints; without it, this process's own streams do.
  */
-export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs }) {
+export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs, output }) {
   if (!Object.hasOwn(config.commands, name)) {
     const e = new Error(`no command "${name}" in slipway.config.json; it names: ${Object.keys(config.commands).join(', ')}`);
     e.code = 'EUSAGE';
@@ -88,7 +89,8 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     const code = await new Promise((resolve, reject) => {
       // On POSIX the command leads its own process group, so a signal reaches every process it started
       // and the lock is not released while any of them still runs.
-      const child = spawn(command, { cwd: root, shell: true, stdio: 'inherit', env, detached: process.platform !== 'win32' });
+      const stdio = output === undefined ? 'inherit' : ['ignore', output, output];
+      const child = spawn(command, { cwd: root, shell: true, stdio, env, detached: process.platform !== 'win32' });
       if (child.pid) release.setChild?.(child.pid);
       const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
       const forward = (sig) => signalTree(child, sig);

@@ -183,6 +183,57 @@ export function fileStops(plan, config, files) {
   });
 }
 
+/** Which of these files a plan names, in a step's `Paths:` or as a record it links. */
+export function namedFiles(plan, config, files) {
+  const named = claimedGlobs(plan).flatMap(readings);
+  const links = [plan.header.Records, ...plan.steps.map((s) => s.fields.Records)].flatMap((r) => linkedRecords(r));
+  const records = new Set(links.map((f) => `${plain(config.docs.records)}/${f}`));
+  return files.filter((file) => records.has(file) || named.some((g) => matches(g, file)));
+}
+
+/** The text of a plan's `## Done when`, as it stands, comments with it. */
+function doneWhen(plan) {
+  let inside = false;
+  const lines = plan.lines.filter((l) => {
+    if (l.startsWith('## ')) inside = /^## done when\s*$/i.test(l);
+    return inside;
+  });
+  return lines.map((l) => l.trimEnd()).join('\n').trim();
+}
+
+/**
+ * What differs between two readings of a plan in what limits its lane (record 0007): its header lines, its
+ * `## Done when`, and its steps with their `Paths:`. Its steps' number is part of what the lane may spend. As text.
+ */
+export function contractChanges(before, after) {
+  const keys = [...new Set([...Object.keys(before.header), ...Object.keys(after.header)])];
+  const changes = keys.filter((k) => before.header[k] !== after.header[k]).map((k) => `its "- ${k}:" line`);
+  const twice = (plan) => plan.repeated.map((r) => plan.lines[r.line].trim()).join('\n');
+  if (twice(before) !== twice(after)) changes.push('a header line that stands twice');
+  if (doneWhen(before) !== doneWhen(after)) changes.push('its "## Done when"');
+  const steps = (plan) => plan.steps.map((s) => s.k).join(',');
+  if (steps(before) !== steps(after)) changes.push('its list of steps');
+  else for (const [i, s] of before.steps.entries()) if (s.fields.Paths !== after.steps[i].fields.Paths) changes.push(`step ${s.k}'s Paths`);
+  return changes;
+}
+
+/**
+ * What a session may not do to a decisions file, as text: close, change or remove a line, or write one that is closed
+ * already. `before` and `after` are parseDecisions's. A line is named by its kind and step, never by what it says.
+ */
+export function decisionChanges(before, after) {
+  const left = [...after];
+  const changes = [];
+  const name = (d) => (d.malformed ? 'a line in no known shape' : `the ${d.kind} line of ${d.step}`);
+  for (const d of before) {
+    const i = left.findIndex((x) => x.text === d.text);
+    if (i >= 0) left.splice(i, 1);
+    else changes.push(`${name(d)}, which was closed, changed or removed`);
+  }
+  for (const d of left) if (!d.malformed && !d.open) changes.push(`${name(d)}, which was written as closed`);
+  return changes;
+}
+
 /** The paths two plans both name, as text: the glob, or the two globs that can name one file. */
 export function sharedPaths(a, b) {
   const theirs = claimedGlobs(b);

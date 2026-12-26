@@ -12,7 +12,8 @@ import { docsCheck } from './docs-check.mjs';
 import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
-import { dryRun, holdRunner } from './queue.mjs';
+import { runAuto } from './auto.mjs';
+import { dryRun } from './queue.mjs';
 import { TARGET, fixedLoad, formatReport } from './report.mjs';
 
 const USAGE = `usage: slipway <verb> [args]
@@ -37,10 +38,14 @@ const USAGE = `usage: slipway <verb> [args]
                          needs the other;
                          --stops prints each reason the lane must stop before its merge, and exits 1 when it
                          is to-merge and has one
-  auto [D<n> ...] [--max <lanes>] --dry-run
-                         the queue, the lanes on origin that are to-ready or to-merge (or those named): the
-                         order a run would take them in, what each has left to spend, and why another waits
-                         or is stopped; changes nothing. Running the queue comes with the next step
+  auto [D<n> ...] [--max <lanes>] [--dry-run]
+                         work through the lanes on origin that are to-ready or to-merge (or those named), one
+                         at a time, from the main checkout: build each step in a Claude session of its own, run
+                         the gate, and tell of each lane that is ready or stopped. Run again, it goes on where it
+                         was. It merges nothing yet: a to-merge lane ends ready too. Exits 1 when something
+                         outside the lanes ended the run.
+                         --dry-run prints the order a run would take them in, what each has left to spend, and
+                         why another waits or is stopped; changes nothing
   ledger next | add <title> [--scope <line>] | set D<n> "planned"|"in progress" | ship D<n> [--pr <url>]
                          the ledger's rows: the next number, a planned row, a status, a shipped row
   ledger generate [--check]
@@ -199,7 +204,7 @@ const verbs = {
     out(`steps: ${built} of ${lane.plan.steps.length} built${next ? `; next: ${next.k}. ${next.title}` : ''}`);
     return 0;
   },
-  async auto(args, { cwd, out }) {
+  async auto(args, { cwd, pluginRoot, out }) {
     // Not the checkout's config: the runner obeys the default branch's.
     const root = needRepo(cwd);
     const { opts, rest } = options(args, { values: ['max'], flags: ['dry-run'] });
@@ -214,12 +219,7 @@ const verbs = {
       return 0;
     }
     if (path.resolve(mainRoot(root)) !== path.resolve(root)) throw new UsageError(`run it from the main checkout, ${mainRoot(root)}`);
-    const release = await holdRunner(root);
-    try {
-      throw new Error('running the queue comes with the next step; --dry-run prints what a run would do');
-    } finally {
-      release();
-    }
+    return runAuto(root, { named, max: opts.max && Number(opts.max), pluginRoot, out });
   },
   async report(args, { cwd, pluginRoot, out }) {
     const { root, config } = setup(cwd);
