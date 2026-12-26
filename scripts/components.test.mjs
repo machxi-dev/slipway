@@ -325,7 +325,15 @@ test('build runs an owed review when every step is built', () => {
   assert.doesNotMatch(lane, /\/slipway:ship/, 'step 1 ends no run with the lane built');
   const owed = skillStep('build', 2);
   assert.match(owed, /A ticked step with no such line .* otherwise its review \(step 5/);
-  assert.match(owed, /fewer `D<n> fix reviewed: …` lines than `D<n> auto — …` commits, the newest of those commits/);
+  // An interrupted fix-forward too: its findings commit means the review is done, and only the comment is missing.
+  assert.match(owed, /fewer `D<n> fix reviewed: …` lines than `D<n> auto — …` commits, the newest of those fix-forwards are owed the same: only the comment where a `D<n> auto review findings` commit follows the fix, otherwise its review/);
+  assert.match(owed, /"the fix-forward in <hash> is made; build no step: apply only your Findings section to these findings, as `fix\(<scope>\): D<n> auto review findings`"/);
+  // Anyone may comment on a public repository, so no skill acts on a comment another account wrote.
+  for (const skill of ['build', 'ship']) {
+    const reads = [...read(`skills/${skill}/SKILL.md`).matchAll(/`slipway forge comments([^`]*)`/g)].map((m) => m[1]);
+    assert.ok(reads.length, `${skill} reads the review comments`);
+    for (const rest of reads) assert.equal(rest, ' --mine', `${skill} reads other accounts' comments`);
+  }
   assert.match(owed, /With nothing owed any more, `--fix` goes to its fix-forward; else, with nothing left to build, .*go to step 8\. $/, 'only then is the lane said to be built');
   assert.match(skillStep('build', 8), /Every step built: the next move is `\/slipway:ship`/);
 });
@@ -338,7 +346,7 @@ test('build --fix builds no step and has its fix reviewed once', () => {
   assert.match(fix, /commit `fix\(<scope>\): D<n> auto — <what>`; write no decisions line and amend no record or plan/);
   assert.match(fix, /merge of the default branch whose conflicts need reading/);
   assert.match(fix, /Steps 4 to 6 follow once.*`git show --remerge-diff <hash>`.*the comment begins `D<n> fix reviewed:`\. Then step 8/);
-  assert.match(read('agents/step-builder.md'), /\*\*Fix-forward\.\*\* Told to build no step: .*no tick/);
+  assert.match(read('agents/step-builder.md'), /\*\*Fix-forward\.\*\* Told to build no step: .*no tick, no decisions line \(report the decision, also one a finding names\)/);
   const ship = skillStep('ship', 1);
   assert.match(ship, /a `D<n> fix reviewed:` line for every `D<n> auto — …` commit; one without is owed its review: stop/);
 });
@@ -358,7 +366,7 @@ test('ship --prepare ends at the pushed ship commit and neither asks nor merges'
   assert.match(prepare, /do steps 1, 2 and 4, then stop, the ship commit pushed/);
   assert.match(prepare, /ask nothing, mark no decisions line, start no agent, and run no gate, comment, merge or tag/);
   const ends = prepare.slice(prepare.indexOf('End before the ship commit, saying why'));
-  for (const reason of ['an open decisions line', 'item a machine cannot run', 'a step not built', 'no reviewed line, read with `slipway forge comments --mine`', 'a merge conflict outside a digest', 'anything else you would ask']) {
+  for (const reason of ['an open decisions line', 'item a machine cannot run', 'a step not built', 'a step or fix-forward not reviewed', 'any `stop:` line, whatever the exit code, of `slipway lane D<n> --stops`, run between steps 2 and 4', 'a merge conflict outside a digest', 'anything else you would ask']) {
     assert.ok(ends.includes(reason), `--prepare does not end on: ${reason}`);
   }
   assert.match(ends, /leaving nothing uncommitted/);

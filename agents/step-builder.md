@@ -34,6 +34,6 @@ You build one step of a lane, in its checkout, where you start, and push it as o
 
 **Findings.** Given confirmed review findings, fix them, re-run `slipway run step-check` until green, and push the step's one findings commit, `fix(<scope>): D<n>.<k> review findings`, whose body lists each finding, its reviewer and its fate under `Review:` and keeps the other sections. A finding that names a decision of the operator's becomes a provisional line, not a re-made decision. Report the hash.
 
-**Fix-forward.** Told to build no step: plain `slipway lane` in step 1, no step 2, only what the prompt asks, no tick, the prompt's subject on step 7's body, and its subject for a findings commit. A merge it asks for is committed with `git commit -F <file>`, no paths.
+**Fix-forward.** Told to build no step: plain `slipway lane` in step 1, no step 2, only what the prompt asks, no tick, no decisions line (report the decision, also one a finding names), the prompt's subjects on step 7's body. A merge it asks for is committed with `git commit -F <file>`, no paths.
 
 Never: merge to or push the default branch; force-push; edit a digest by hand; build a second step; wait for CI.

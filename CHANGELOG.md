@@ -7,8 +7,8 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Added
 
 - `/slipway:build D<n> --fix <file>` makes one fix-forward from the file's text and builds no step: one commit, `fix(<scope>): D<n> auto — <what>`, one review, and one comment that begins `D<n> fix reviewed:`. The file may also ask for a merge of the default branch whose conflicts need reading (record 0006, §4.4).
-- `/slipway:ship D<n> --prepare` makes and pushes the ship commit and stops there: it asks nothing and runs no gate, merge or tag. An open decision line, a step not built or not reviewed, or anything else it would ask ends it before that commit, with the reason (record 0006, §4.5).
-- `slipway forge comments --mine` prints only the comments the signed-in account wrote (§4.4).
+- `/slipway:ship D<n> --prepare` makes and pushes the ship commit and stops there: it asks nothing and runs no gate, merge or tag. A reason `slipway lane D<n> --stops` names, a step not built or not reviewed, or anything else it would ask ends it before that commit, with the reason (record 0006, §4.5).
+- `slipway forge comments --mine` prints only the comments the signed-in account wrote. `/slipway:build` and `/slipway:ship` read the reviews with it, so nobody else's comment can make an owed review look done; a step reviewed from another account may be reviewed again (§4.4).
 
 ### Changed
 
