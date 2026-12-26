@@ -13,3 +13,4 @@ Rows move here from the ledger when `/slipway:ship` closes their lane.
 | [D7](D7.md) | A hook that enforces the never rules, and a context report that names what it leaves out | 2026-12-21 | https://github.com/machxi-dev/slipway/pull/29 |
 | [D8](D8.md) | Slipway brought in line with Claude Code's docs, from worktree to release | 2026-12-25 | https://github.com/machxi-dev/slipway/pull/30 |
 | [D9](D9.md) | Scope several deliverables for a queue | 2026-12-26 | https://github.com/machxi-dev/slipway/pull/31 |
+| [D10](D10.md) | Run the queue with slipway auto | 2026-12-27 | https://github.com/machxi-dev/slipway/pull/32 |

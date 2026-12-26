@@ -2,7 +2,7 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
-## Unreleased
+## 0.8.0 — 2026-12-27
 
 ### Added
 
