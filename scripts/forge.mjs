@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { currentBranch } from './git.mjs';
 import { parsePlan } from './plan.mjs';
+import { mergeCommitOf } from './release.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
 const git = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -117,6 +118,45 @@ export function openPullRequest(root, config, branch) {
 }
 
 /**
+ * How the default branch on origin holds a lane's head: { commit, url }, the commit that brought it there, a squash's
+ * included, and its pull request, or null while it has not merged. Throws when that cannot be read.
+ */
+export function mergedAs(root, config, branch, head) {
+  const target = config.defaultBranch;
+  const fetch = () => {
+    const r = git(root, ['fetch', '-q', 'origin', target]);
+    if (r.status !== 0) throw new Error(`git fetch origin ${target}: ${r.stderr.trim()}`);
+  };
+  if (config.forge === 'none') {
+    fetch();
+    const commit = mergeCommitOf(root, `refs/remotes/origin/${target}`, head);
+    return commit && { commit, url: null };
+  }
+  const pr = JSON.parse(gh(root, ['pr', 'view', branch, '--json', 'state,headRefOid,mergeCommit,url']));
+  if (pr.state !== 'MERGED' || pr.headRefOid !== head || !pr.mergeCommit?.oid) return null;
+  fetch();
+  return { commit: pr.mergeCommit.oid, url: pr.url };
+}
+
+/** Publish a tag's GitHub Release, its notes from a file or, without one, the forge's own. One that is there already is left. */
+export function publishRelease(root, { tag, title, notesFile = null }) {
+  try {
+    gh(root, ['release', 'view', tag, '--json', 'url']);
+    return;
+  } catch {
+    // None yet, or the forge could not be read: then making it fails too, and says why.
+  }
+  gh(root, ['release', 'create', tag, '--verify-tag', '--latest', '--title', title, ...(notesFile ? ['--notes-file', notesFile] : ['--generate-notes'])]);
+}
+
+/** The whole hash of a commit named by the caller. */
+function commitNamed(root, sha) {
+  const full = git(root, ['rev-parse', '--verify', '-q', `${sha}^{commit}`]);
+  if (full.status !== 0) throw usage(`--sha ${sha}: not a commit git knows`);
+  return full.stdout.trim();
+}
+
+/**
  * Run one verb. `opts`: plan, title, bodyFile, sha, wait, log, mine, branch. Resolves to { code, lines } — lines to print.
  */
 export async function forge(root, config, verb, opts = {}) {
@@ -187,20 +227,17 @@ export async function forge(root, config, verb, opts = {}) {
       return { code: 0, lines: ['ready'] };
     }
     case 'merge': {
-      if (none) return localMerge(root, config, branch);
-      gh(root, ['pr', 'merge', branch, config.merge === 'squash' ? '--squash' : '--merge']);
+      // With --sha that commit alone is merged, whatever the branch has by now.
+      const sha = opts.sha && commitNamed(root, opts.sha);
+      if (none) return localMerge(root, config, branch, sha);
+      gh(root, ['pr', 'merge', branch, config.merge === 'squash' ? '--squash' : '--merge', ...(sha ? ['--match-head-commit', sha] : [])]);
       git(root, ['fetch', '-q', 'origin', config.defaultBranch]);
       return { code: 0, lines: [`merged ${branch} into ${config.defaultBranch}`] };
     }
     case 'run': {
       if (none) return { code: 0, lines: ['off: forge none runs no CI'] };
-      let sha = opts.sha ?? remoteHead(root, branch);
+      const sha = opts.sha ? commitNamed(root, opts.sha) : remoteHead(root, branch);
       if (!sha) return { code: 3, lines: [`none: ${branch} is not on origin`] };
-      if (opts.sha) {
-        const full = git(root, ['rev-parse', '--verify', '-q', `${opts.sha}^{commit}`]);
-        if (full.status !== 0) throw usage(`--sha ${opts.sha}: not a commit git knows`);
-        sha = full.stdout.trim();
-      }
       const args = ['run', 'list', '--commit', sha, '--json', 'databaseId,headSha,status,conclusion,url,createdAt,workflowName', '--limit', '50'];
       if (config.ci.workflow) args.push('--workflow', config.ci.workflow);
       const deadline = Date.now() + (opts.noneGraceMs ?? 180_000);
@@ -216,25 +253,37 @@ export async function forge(root, config, verb, opts = {}) {
       }
     }
     default:
-      throw usage('slipway forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready | merge | run [--sha <sha>] [--wait] [--log]');
+      throw usage('slipway forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready | merge [--sha <sha>] | run [--sha <sha>] [--wait] [--log]');
   }
 }
 
-/** forge none: merge the lane into the default branch with a merge commit, where that branch is checked out (§4.5 step 7). */
-function localMerge(root, config, branch) {
+/** Why the default branch's checkout cannot take a merge now, under forge none, or null. */
+export function mergeProblem(root, config) {
+  if (config.forge !== 'none') return null;
+  const target = config.defaultBranch;
+  const dir = worktreeOn(root, target);
+  if (!dir) return `no worktree has ${target} checked out; check it out in the main checkout first`;
+  return git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout.trim() ? `${dir} has uncommitted changes on ${target}` : null;
+}
+
+/**
+ * forge none: merge the lane into the default branch with a merge commit, where that branch is checked out (§4.5 step 7).
+ * With `sha`, that commit of the lane and no later one.
+ */
+function localMerge(root, config, branch, sha) {
   const target = config.defaultBranch;
   if (branch === target) throw usage(`run the merge from the lane's branch, not ${target}`);
+  const problem = mergeProblem(root, config);
+  if (problem) throw usage(problem);
   const dir = worktreeOn(root, target);
-  if (!dir) throw usage(`no worktree has ${target} checked out; check it out in the main checkout first`);
-  const status = git(dir, ['status', '--porcelain', '--untracked-files=no']);
-  if (status.stdout.trim()) throw usage(`${dir} has uncommitted changes on ${target}`);
   if (hasOrigin(dir)) {
     // Bring the default branch up to origin's first, or the push after the merge is refused.
     git(dir, ['fetch', '-q', 'origin', target]);
     const ff = git(dir, ['merge', '--ff-only', '-q', `origin/${target}`]);
     if (ff.status !== 0) throw new Error(`${target} in ${dir} has diverged from origin/${target}: ${(ff.stderr || ff.stdout).trim()}`);
   }
-  const m = git(dir, ['merge', '--no-ff', '-m', `Merge branch '${branch}'`, branch]);
+  const before = git(dir, ['rev-parse', 'HEAD']).stdout.trim();
+  const m = git(dir, ['merge', '--no-ff', '-m', `Merge branch '${branch}'`, sha ?? branch]);
   if (m.status !== 0) {
     git(dir, ['merge', '--abort']);
     throw new Error(`git merge --no-ff ${branch}: ${(m.stderr || m.stdout).trim()}`);
@@ -242,7 +291,11 @@ function localMerge(root, config, branch) {
   const lines = [`merged ${branch} into ${target} in ${dir}`];
   if (hasOrigin(dir)) {
     const p = git(dir, ['push', 'origin', target]);
-    if (p.status !== 0) throw new Error(`git push origin ${target}: ${p.stderr.trim()}`);
+    if (p.status !== 0) {
+      // Left here, the merge would keep the next one from coming up to origin. --keep touches no change of the operator's.
+      git(dir, ['reset', '-q', '--keep', before]);
+      throw new Error(`git push origin ${target}: ${p.stderr.trim()}; the merge was taken back`);
+    }
     lines.push(`pushed ${target}`);
   }
   return { code: 0, lines };

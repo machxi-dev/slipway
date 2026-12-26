@@ -7,5 +7,6 @@ src/index.md
 src/guide/getting-started.md
 src/guide/contributing.md
 src/guide/method.md
+src/guide/queue.md
 src/commands/
 src/reference/

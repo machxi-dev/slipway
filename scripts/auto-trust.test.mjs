@@ -38,9 +38,10 @@ test('a contract changed by a session whose end the runner did not see stops the
   assert.match(y.events('stop')[0].reason, LIMITS, y.out.join('\n'));
   assert.equal(y.prompts().length, 1);
   assert.equal(y.gates().length, 0);
-  // Named: the operator lets it stand, and is not asked again.
+  // Named: the operator lets it stand, and is not asked again. To-merge now, it stops at its open decision.
   assert.equal(await y.run({ named: [2] }), 0);
-  assert.deepEqual([y.events('stop').length, y.events('proof').length], [1, 1], y.out.join('\n'));
+  assert.equal(y.events('proof').length, 1, y.out.join('\n'));
+  assert.deepEqual(y.events('stop').slice(1).map((e) => e.ship), [true]);
 
   // The runner told to end, between the session's end and the look at its work.
   const z = yard(t);

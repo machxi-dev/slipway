@@ -291,8 +291,10 @@ export function cleanOutside(cwd, arg) {
 /**
  * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a
  * worktree with changes. A folder that cannot go yet is left, with the command that deletes it printed.
+ * `head` is the commit that merged, where the caller knows it: a branch that is not on it holds work that did not
+ * merge, and nothing is removed; one that is goes also after a squash, which git itself reads as not merged.
  */
-export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
+export function removeWorktree(root, config, arg, { log = () => {}, head } = {}) {
   const { n } = parseLaneArg(arg);
   const main = mainRoot(root);
   const dir = laneWorktree(config, main, n);
@@ -301,6 +303,13 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
   if (path.resolve(root) === path.resolve(dir)) process.chdir(main);
   updateDefault(main, config, log);
   const lane = { n, branch: laneBranchOf(root, main, dir, config, arg) };
+  if (head) {
+    const here = git(main, ['rev-parse', '-q', '--verify', `refs/heads/${lane.branch}`]).stdout.trim();
+    const there = (git(main, ['ls-remote', '--heads', 'origin', `refs/heads/${lane.branch}`]).stdout ?? '').split(/\s/)[0];
+    for (const [name, at] of [[lane.branch, here], [`origin/${lane.branch}`, there]]) {
+      if (at && at !== head) throw new Error(`${name} is on ${at.slice(0, 12)}, and ${head.slice(0, 12)} is what merged; nothing was removed`);
+    }
+  }
   if (existsSync(dir)) {
     if (registered(main, dir)) {
       const r = git(main, ['worktree', 'remove', dir]);
@@ -322,8 +331,9 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
     if (!existsSync(dir)) log(`removed ${dir}`);
   }
   if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) {
-    const r = git(main, ['branch', '-d', lane.branch]);
-    if (r.status !== 0) throw new Error(`git branch -d ${lane.branch}: ${r.stderr.trim()}`);
+    const flag = head ? '-D' : '-d';
+    const r = git(main, ['branch', flag, lane.branch]);
+    if (r.status !== 0) throw new Error(`git branch ${flag} ${lane.branch}: ${r.stderr.trim()}`);
     log(`deleted branch ${lane.branch}`);
   }
   if (ok(main, ['remote', 'get-url', 'origin']) && ok(main, ['ls-remote', '--exit-code', '--heads', 'origin', lane.branch])) {

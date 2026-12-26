@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const plugin = JSON.parse(readFileSync(new URL('../../.claude-plugin/plugin.json', import.meta.url), 'utf8'));
 const github: string = plugin.repository.replace(/\/$/, '');
-const skills = ['plan', 'scope', 'build', 'ship', 'adr', 'init'];
+const skills = ['plan', 'scope', 'build', 'ship', 'auto', 'adr', 'init'];
 
 // A project site on GitHub Pages lives under /<repo>/. A custom domain sets DOCS_BASE=/ in the workflow.
 const base = process.env.DOCS_BASE ?? '/slipway/';
@@ -46,6 +46,7 @@ export default defineConfig({
         items: [
           { text: 'Getting started', link: '/guide/getting-started' },
           { text: 'Configuration', link: '/guide/configuration' },
+          { text: 'Working through a queue', link: '/guide/queue' },
           { text: 'The method', link: '/guide/method' },
           { text: 'Contributing', link: '/guide/contributing' },
         ],

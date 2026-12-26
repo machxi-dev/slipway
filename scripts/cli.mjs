@@ -41,9 +41,9 @@ const USAGE = `usage: slipway <verb> [args]
   auto [D<n> ...] [--max <lanes>] [--dry-run]
                          work through the lanes on origin that are to-ready or to-merge (or those named), one
                          at a time, from the main checkout: build each step in a Claude session of its own, run
-                         the gate, and tell of each lane that is ready or stopped. Run again, it goes on where it
-                         was. It merges nothing yet: a to-merge lane ends ready too. Exits 1 when something
-                         outside the lanes ended the run.
+                         the gate, merge and tag a to-merge lane that has no reason to stop, and tell of each that
+                         is ready or stopped. Run again, it goes on where it was. Exits 1 when something outside
+                         the lanes, or CI on the default branch after a merge, ended the run.
                          --dry-run prints the order a run would take them in, what each has left to spend, and
                          why another waits or is stopped; changes nothing
   ledger next | add <title> [--scope <line>] | set D<n> "planned"|"in progress" | ship D<n> [--pr <url>]
@@ -64,12 +64,14 @@ const USAGE = `usage: slipway <verb> [args]
                          lanes' worktrees left (or D<n>'s); a folder not empty, held or still a
                          worktree is left and said so; run from inside such a folder, it names the
                          main checkout to run it from, and deletes nothing
-  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready | merge
+  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready
+  forge merge [--sha <sha>]
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);
                          pr-open's body is the plan's goal, step titles and CI line, its title "D<n> — <title>";
                          comments prints the first line of each comment (under none, the ones recorded locally),
                          --mine only of those the signed-in account wrote;
+                         merge --sha merges that commit of the branch and no later one;
                          --branch <b> acts on another branch's, from a checkout where it is not checked out
   release bump patch|minor|major [--date <YYYY-MM-DD>]
                          bump the version in release.versionFile and release.also, and rename

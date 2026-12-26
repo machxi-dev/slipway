@@ -179,9 +179,12 @@ export function fileStops(plan, config, files) {
     const stop = stopPathOfFile(config, file);
     if (stop) return [`${file} is changed, and is ${stop === file ? '' : `in ${stop}, `}a stop path`];
     if (own.has(file) || file.startsWith(`${plans}/`) || named.some((g) => matches(g, file))) return [];
-    return [`${file} is changed, and no step's Paths names it`];
+    return [notNamed(file)];
   });
 }
+
+/** The reason of a changed file no step names, which a ship commit's own files are no longer one for. */
+export const notNamed = (file) => `${file} is changed, and no step's Paths names it`;
 
 /** Which of these files a plan names, in a step's `Paths:` or as a record it links. */
 export function namedFiles(plan, config, files) {

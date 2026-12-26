@@ -59,7 +59,7 @@ test('a conflict in the ledger or a digest is regenerated, and any other goes to
 test('a to-ready lane ends with a comment and its proof, before any ship commit', async (t) => {
   const y = yard(t);
   y.lane(2, {});
-  y.lane(3, { autonomy: 'to-merge' });
+  y.lane(3, {});
   y.lane(4, { header: ['- Needs: D2'] });
   y.lane(5, { autonomy: 'off' });
   assert.equal(await y.run(), 0);
@@ -70,13 +70,12 @@ test('a to-ready lane ends with a comment and its proof, before any ship commit'
   assert.match(notice, new RegExp(`^slipway auto: D2 is ready\\n[\\s\\S]*- Head: ${y.head(2)}\\n- Gate: \`slipway run gate\` green in [^\\n]*\\n- CI: off`));
   assert.match(notice, /To decide before it merges:\n\n```\ndocs\/plan\/D2\.decisions\.md:3: an open decision line/);
   assert.match(notice, /To go on: `\/slipway:ship D2`/);
-  assert.match(y.comments(3).at(-1), /The runner does not merge yet/);
   // No ship commit: no version, no shipped row, nothing on main.
   assert.match(read(y.dir(2), 'docs/plan/D2.md'), /- Status: in progress/);
   assert.equal(y.subjects(2)[0], 'feat(lane): D2.1 built');
   assert.equal(git(y.repo, 'rev-list', '--count', 'refs/remotes/origin/main'), '2');
   const [end] = y.notices('finished');
-  assert.match(end.text, /^slipway auto ended: no lane left that can start\n\nReady:\n- D2 \(to-ready\): [^\n]*\n- D3 \(to-merge\): [^\n]*\n\nWaiting for another lane:\n- D4 \(to-ready\): for D2\n\nCost at list prices: \$2\.00 \(D2 \$1\.00, D3 \$1\.00\)\n$/);
+  assert.match(end.text, /^slipway auto ended: no lane left that can start\n\nReady:\n- D2 \(to-ready\): [^\n]*\n- D3 \(to-ready\): [^\n]*\n\nWaiting for another lane:\n- D4 \(to-ready\): for D2\n\nCost at list prices: \$2\.00 \(D2 \$1\.00, D3 \$1\.00\)\n$/);
   assert.equal(y.out.at(-1), end.text.trim());
 
   // Again: nothing is proved or told twice.

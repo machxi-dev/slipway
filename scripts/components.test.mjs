@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_ROOT } from './testing.mjs';
 
-const SKILLS = ['plan', 'scope', 'build', 'ship', 'adr', 'init'];
+const SKILLS = ['plan', 'scope', 'build', 'ship', 'auto', 'adr', 'init'];
 // Each file's size measured at v0.2, rounded up to the next 512 bytes (docs/measurements.md). A file that must grow
 // past its ceiling raises it here, in the same diff, on purpose.
 const CEILINGS = {
@@ -18,6 +18,7 @@ const CEILINGS = {
   'skills/build/SKILL.md': 8192,
   // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare.
   'skills/ship/SKILL.md': 8192,
+  'skills/auto/SKILL.md': 3584, // new in D10.5
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
   'skills/init/SKILL.md': 5120,
@@ -62,7 +63,7 @@ const skillStep = (skill, n) => {
 };
 const agentFiles = () => (existsSync(path.join(PLUGIN_ROOT, 'agents')) ? readdirSync(path.join(PLUGIN_ROOT, 'agents')).filter((f) => f.endsWith('.md')) : []);
 
-test('each skill is one of the six, named for its folder, typed by the operator only (§3.2, §4.1)', () => {
+test('each skill is one of the seven, named for its folder, typed by the operator only (§3.2, §4.1)', () => {
   for (const dir of skillDirs()) {
     assert.ok(SKILLS.includes(dir), `skills/${dir} is not one of ${SKILLS.join(', ')}`);
     const fm = frontmatter(readFileSync(path.join(PLUGIN_ROOT, 'skills', dir, 'SKILL.md'), 'utf8'));
@@ -288,7 +289,22 @@ test('scope asks each lane\'s autonomy and recommends to-ready', () => {
 
 test('scope leaves a queued lane closed', () => {
   assert.match(skillStep('scope', 9), /^9\. \*\*Several scoped together stay closed\*\*: open none, .*\*\*One: offer to open the lane\*\*/);
-  assert.match(skillStep('scope', 10), /these closed lanes are the queue.*`\/slipway:scope D<n>` opens one/);
+  assert.match(skillStep('scope', 10), /these closed lanes are the queue, which `\/slipway:auto` works through.*`\/slipway:scope D<n>` opens one/);
+});
+
+test('auto starts the runner only after the operator\'s yes', () => {
+  const [show, ask, start, report] = [2, 3, 4, 5].map((n) => skillStep('auto', n));
+  assert.match(show, /`slipway auto \$ARGUMENTS --dry-run` starts nothing\. Show the operator all it prints/);
+  assert.match(show, /merged into the default branch and tagged with nobody asked/, 'what to-merge means is said before the question');
+  assert.match(show, /usage credits should be off or capped/);
+  assert.match(ask, /Only a yes given after step 2 was shown counts/);
+  assert.match(ask, /Anything but a yes: start nothing/);
+  assert.match(start, /^4\. \*\*Start it\.\*\* `slipway auto \$ARGUMENTS`, exactly what was shown and without `--dry-run`, in the background/);
+  assert.match(start, /`claude -p`, in a cloud session, .*Give the operator `slipway auto \$ARGUMENTS` to run in a terminal/);
+  assert.match(report, /Do not start it again unasked/);
+  // No step before the yes starts it.
+  for (const n of [1, 2, 3]) assert.doesNotMatch(skillStep('auto', n).replace(/`slipway auto` runs there/, ''), /`slipway auto(?![^`]*--dry-run)[^`]*`/, `step ${n}`);
+  assert.match(read('skills/auto/SKILL.md'), /^Never: start a run before the operator's yes to the queue as shown/m);
 });
 
 test('no skill holds a dollar sign before a digit, which Claude Code fills in with an argument', () => {

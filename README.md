@@ -11,7 +11,7 @@ The plugin owns the process and stays out of your stack: it never calls a build 
 
 The documentation is at **[machxi-dev.github.io/slipway](https://machxi-dev.github.io/slipway/)**.
 
-> **Status: early development.** Slipway's six commands work today, with the `slipway` runner behind them, with GitHub as the forge or with none. Slipway's own changes are built with it. The process can still change between minor versions; [the changelog](CHANGELOG.md) says what each one added and changed.
+> **Status: early development.** Slipway's seven commands work today, with the `slipway` runner behind them, with GitHub as the forge or with none. Slipway's own changes are built with it. The process can still change between minor versions; [the changelog](CHANGELOG.md) says what each one added and changed.
 
 ## Commands
 
@@ -23,12 +23,39 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | `/slipway:scope` | Ask your decisions in one batch, write a deliverable's one-page plan and records on its own branch, and open it. Given several deliverables, plan them all in one sitting and leave them closed as a queue. |
 | `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
 | `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
+| `/slipway:auto` | Work through the queue with nobody there: show what a run would take, start it on your yes, report how it ended. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |
 | `/slipway:init` | Make a repository ready for Slipway. |
 
 One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
 
-Each plan says how far its deliverable may go without you, on its `- Autonomy:` line: `off`, `to-ready` (built and reviewed, then it waits for your `/slipway:ship`) or `to-merge`. `slipway lane D<n> --stops` lists what must stop it before the merge, such as an open decision or a changed CI workflow. Nothing works through the queue on its own yet.
+## Working through a queue
+
+Scope several deliverables in one sitting, `/slipway:scope D9 D10 D11`, and Slipway can deliver them one after another while you do something else. You hear of one only when it needs you.
+
+**What each may do** is on its plan's `- Autonomy:` line, as you answered at scope:
+
+- `off`: nothing without you.
+- `to-ready`: it is built, reviewed and proved, then waits for your `/slipway:ship`.
+- `to-merge`: it also ships. It is merged into the default branch, tagged and released with nobody asked, unless there is a reason to stop.
+
+A deliverable that needs another, on its `- Needs:` line, starts once that one has merged.
+
+**To start**, type `/slipway:auto` in a session in the main checkout. It shows the queue, in order, with what each deliverable may spend and why another waits, and starts nothing before you say yes. The run lasts as long as that session. For a run that outlives it, or from `claude -p` or a cloud session, use a terminal in the main checkout:
+
+```sh
+slipway auto --dry-run    # what a run would take; changes nothing
+slipway auto              # the whole queue
+slipway auto D10 --max 1  # only this one
+```
+
+`slipway` is on the `PATH` of Claude Code's own shells; in a terminal, give the path of the plugin's `bin/slipway`. A run needs Claude Code 2.1.336 or later. Stop it whenever you like: the same command goes on where it was.
+
+**What stops a deliverable**, while the others go on: a step that is blocked; a finding of the security reviewer; a gate or CI run still red after two fixes; the plan's limits changed by a session; its spend limit. Before a merge also an open decision, a changed CI workflow, hook or Slipway setting, a changed file no step named, a major release, a migration, or anything only a person can check. `slipway lane D<n> --stops` lists those that hold now. A stopped or ready deliverable gets a comment on its pull request with why, what to decide, and how to go on; `auto.notify` in the config sends you the same. CI that is not green on the default branch after a merge ends the whole run.
+
+**What it costs.** Each step is a Claude session of its own, capped at $8, and the ship at $3, at list prices, unless the plan's `- Spend:` line says otherwise. When your plan's usage limit is reached the run waits for a session limit to reset, once for each deliverable, and otherwise ends. With usage credits on, Claude Code goes on past that limit at a real price, and Slipway cannot tell: keep usage credits off, or capped, before you start a run.
+
+A session in a run may use a short list of commands and nobody is asked for more. That is a list and no sandbox: it runs your tests, and a test can run anything. Queue only work you would let run on your machine.
 
 ## Requirements
 

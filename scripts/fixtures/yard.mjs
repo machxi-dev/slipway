@@ -17,7 +17,8 @@ export const write = (dir, p, text) => {
 export const read = (dir, p) => readFileSync(path.join(dir, p), 'utf8');
 export const lines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 
-// The gate counts its runs, says what it is on, and is red until the lane has `red` fix files. `kill` ends the runner once.
+// The gate counts its runs, says what it is on, and is red until the lane has `red` fix files. `kill-gate` ends the runner
+// once; `move-main`, a commit, is pushed to main once, while the gate runs on a ship commit.
 const GATE = `import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -28,6 +29,10 @@ if (existsSync(here('kill-gate'))) {
   rmSync(here('kill-gate'));
   process.kill(JSON.parse(readFileSync(path.join(path.resolve(git('rev-parse', '--git-common-dir')), 'slipway', 'auto.lock'), 'utf8')).pid, 'SIGKILL');
   process.exit(1);
+}
+if (existsSync(here('move-main')) && git('log', '-1', '--format=%s').startsWith('chore(ship)')) {
+  git('push', '-q', 'origin', readFileSync(here('move-main'), 'utf8') + ':refs/heads/main');
+  rmSync(here('move-main'));
 }
 const red = existsSync(here('red')) ? Number(readFileSync(here('red'), 'utf8')) : 0;
 const dirs = existsSync('src') ? readdirSync('src', { recursive: true }).map(String) : [];
@@ -94,7 +99,22 @@ export function yard(t, { forge = 'none', config = {} } = {}) {
       git(repo, 'checkout', '-q', 'main');
       if (branch === 'main') git(repo, 'merge', '-q', '--ff-only', 'origin/main');
     },
-    lane: (n, options, files = {}) => y.push(`lane/D${n}`, { [`docs/plan/D${n}.md`]: plan(n, options), [`docs/plan/D${n}.decisions.md`]: `# D${n} decisions\n\n- Provisional (D${n}.1): took X; declined Y; overturning costs Z.\n`, ...files }, `docs(plan): scope D${n}`),
+    /** Scope a lane. `decided`: it has no decision for the operator, which would stop it before a merge. */
+    lane: (n, { decided = false, ...options } = {}, files = {}) =>
+      y.push(`lane/D${n}`, { [`docs/plan/D${n}.md`]: plan(n, options), [`docs/plan/D${n}.decisions.md`]: `# D${n} decisions\n${decided ? '' : `\n- Provisional (D${n}.1): took X; declined Y; overturning costs Z.\n`}`, ...files }, `docs(plan): scope D${n}`),
+    /** The commit that main on origin is on. */
+    main: () => git(origin, 'rev-parse', 'main'),
+    /** Have main move, by a commit with these files, while the gate runs on the next ship commit. */
+    moveMain(files) {
+      git(repo, 'checkout', '-q', '--detach', 'origin/main');
+      for (const [p, text] of Object.entries(files)) write(repo, p, text);
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'meanwhile');
+      writeFileSync(path.join(parent, 'move-main'), git(repo, 'rev-parse', 'HEAD'));
+      git(repo, 'checkout', '-q', 'main');
+    },
+    /** What the log has of the merge of a lane, stage by stage. */
+    stages: (n) => y.events('merge').filter((e) => e.lane === n).map((e) => e.stage),
     /** Run in this process. `named` and the rest are runAuto's options. */
     run: (options = {}) => runAuto(repo, { pluginRoot: PLUGIN_ROOT, out: (l) => y.out.push(l), env: { ...process.env, ...y.env }, retryMs: 5, pollMs: 5, graceMs: 50, ...options }),
     events: (...kinds) => readLog(repo).filter((e) => kinds.includes(e.event)),

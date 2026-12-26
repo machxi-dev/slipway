@@ -1,6 +1,7 @@
-// Stands in for `claude` in auto.test.mjs, as /slipway:build would work in a lane: it builds the step it is asked for,
-// or the fix-forward, commits, pushes and records the review. FAKE_BUILDER names a JSON file, { acts, seen }: `acts`
-// has what the nth session does otherwise, and each session adds a line to the file `seen` names.
+// Stands in for `claude` in the runner's tests, as /slipway:build would work in a lane: it builds the step it is asked
+// for, or the fix-forward, commits, pushes and records the review; or, as /slipway:ship --prepare, it makes the ship
+// commit, with `edit` and `extra`, [file, text], in it. FAKE_BUILDER names a JSON file, { acts, seen }: `acts` has what
+// the nth session does otherwise, and each session adds a line to the file `seen` names.
 //
 // An act: { say, cost, result } is how it ends; { blocked, noReview, review, noFix, half, dirty, hide, edit, log } what it
 // does, and { halfMerge, later } in a merge it is asked for: it leaves it unfinished, or the default branch moves meanwhile;
@@ -8,6 +9,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config.mjs';
 import { forge } from '../forge.mjs';
 import { tickStep } from '../plan.mjs';
@@ -60,7 +62,18 @@ if (act.half) put(act.half, 'half\n');
 await reach('start');
 if (act.log) appendFileSync(path.join(state, 'auto.jsonl'), `${act.log}\n`);
 let said = act.say ?? 'Done.';
-if (!asked) said = act.say ?? 'I read both.\n\n**FITS**';
+const shipped = /^\/slipway:ship D(\d+) --prepare$/.exec(prompt)?.[1];
+if (shipped) {
+  if (!act.blocked) {
+    const cli = (...a) => execFileSync(process.execPath, [fileURLToPath(new URL('../../bin/slipway', import.meta.url)), ...a], { encoding: 'utf8' });
+    const part = /^- Release: (\w+)/m.exec(readFileSync(`docs/plan/D${shipped}.md`, 'utf8'))?.[1];
+    if (config.release) cli('release', 'bump', part);
+    cli('ledger', 'ship', `D${shipped}`);
+    for (const [file, from, to] of act.edit ?? []) put(file, readFileSync(file, 'utf8').replace(from, to));
+    if (act.extra) put(...act.extra);
+    await commit(`chore(ship): D${shipped} — Lane ${shipped}`);
+  }
+} else if (!asked) said = act.say ?? 'I read both.\n\n**FITS**';
 else if (!act.blocked) {
   const n = asked[1];
   const plan = `docs/plan/D${n}.md`;

@@ -367,6 +367,29 @@ test('worktree remove finds the plan’s branch from the main checkout on anothe
   assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'claude/thread-seven'), '');
 });
 
+test('told which commit merged, worktree remove takes a squashed lane and keeps one that has more', (t) => {
+  const { repo } = behindOrigin(t);
+  const config = loadConfig(repo);
+  const lane = (n) => {
+    assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
+    const wt = path.join(path.dirname(repo), `shop-D${n}`);
+    git(wt, 'commit', '-q', '--allow-empty', '-m', `D${n}`); // on no other branch, as after a squash
+    git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/lane/D${n}`);
+    return { wt, head: git(wt, 'rev-parse', 'HEAD') };
+  };
+  const six = lane(6);
+  removeWorktree(repo, config, 'D6', { head: six.head });
+  assert.equal(existsSync(six.wt), false);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '');
+  assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'lane/D6'), '');
+  // A commit that came after the merge, here or on origin.
+  const seven = lane(7);
+  git(seven.wt, 'commit', '-q', '--allow-empty', '-m', 'more');
+  assert.throws(() => removeWorktree(repo, config, 'D7', { head: seven.head }), /^Error: lane\/D7 is on \w{12}, and \w{12} is what merged; nothing was removed$/);
+  assert.throws(() => removeWorktree(repo, config, 'D7', { head: git(seven.wt, 'rev-parse', 'HEAD') }), /^Error: origin\/lane\/D7 is on/);
+  assert.ok(existsSync(seven.wt));
+});
+
 test('worktree remove updates the default branch when the main checkout is on another branch', (t) => {
   const { repo, head } = behindOrigin(t);
   // The lane was cut before origin's main moved on, where `elsewhere` is; worktree D6 would cut it from origin's now.

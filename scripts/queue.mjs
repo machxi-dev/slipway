@@ -34,10 +34,15 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
  * - `proof`, a green gate, with CI where the lane has it: { head, ms, ci };
  * - `stop`: { head, reason, decide, left }, with `words`, what a session said, `red`, the red command's { said, where,
  *   output }, `security`, the review comments' lines that told of a finding, `limits`, that it was for what limits the
- *   lane or for a branch that lost a commit, and `fit`, the default branch's commit the plan does not fit;
+ *   lane or for a branch that lost a commit, `fit`, the default branch's commit the plan does not fit, and `ship`, that
+ *   it was in the lane's ship;
  * - `told`: the notice of the proof or the stop before it was given;
- * - `merge`, one per stage it reached: { stage, head }. The first records the ship commit's hash as soon as the ship
- *   session has pushed it, and again when a fix-forward moves the branch: it alone says that the commit is the runner's.
+ * - `merge`, one per stage a to-merge lane's ship reached: { stage, head }, `head` the commit that merges. In order:
+ *   `prepared`, the ship commit a session has pushed, with `base`, the proved commit it is on; `caught-up`, the default
+ *   branch merged in on top of it; `proved`, its proof told on the pull request; `merging`, before the forge is asked;
+ *   `merged`, with { commit, url }; then `tagged`, `released` and `cleaned`, each once done; and `closed`, the end. The
+ *   first two alone say that a ship commit is the runner's. Where one from `merging` on ends the lane's log, a run was
+ *   cut off in a merge.
  *
  * `head` is the lane branch's commit on origin. A line that is no event, as one cut short by a crash, is skipped, and so
  * is one the runner cannot have written (genuine).

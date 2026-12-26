@@ -90,7 +90,7 @@ For a repository that is itself a published artefact. With `release` set, a ship
 
 ### `auto`
 
-Optional. Each plan's header says how far its lane may go without you, `- Autonomy: off | to-ready | to-merge`, `off` where there is no line, and which lanes must have merged first, `- Needs: none | D9, D11`. `slipway docs-check` refuses a `to-merge` plan that is bound to stop: a major release, a `Migrations:` line that does not say `no`, a `By hand` item in its definition of done, or a step whose `Paths:` names a stop path. Nothing runs a lane alone yet; you still start each command.
+Optional. Each plan's header says how far its lane may go without you, `- Autonomy: off | to-ready | to-merge`, `off` where there is no line, and which lanes must have merged first, `- Needs: none | D9, D11`. `slipway docs-check` refuses a `to-merge` plan that is bound to stop: a major release, a `Migrations:` line that does not say `no`, a `By hand` item in its definition of done, or a step whose `Paths:` names a stop path. `/slipway:auto` works through such lanes: see [Working through a queue](/guide/queue).
 
 Some paths are always stop paths, because they prove or limit the lane: `slipway.config.json`, `slipway.budget.json`, `.github/workflows/**`, `.github/actions/**`, `hooks/**`, `.claude/hooks/**`, `.claude/settings.json` and `.claude/settings.local.json`. `auto` adds your own and cannot remove one of these.
 
