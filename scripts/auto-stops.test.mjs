@@ -38,7 +38,7 @@ test("a step not ticked or not reviewed stops the lane with the session's words"
   assert.deepEqual(y.prompts(), ['/slipway:build D2.1', '/slipway:build D3.1']);
   assert.deepEqual(y.events('stop').map((e) => [e.lane, e.reason]), [[2, 'step 1 is not built'], [3, 'step 1 is built and not reviewed']]);
   const notice = y.comments(2).at(-1);
-  assert.match(notice, /^slipway auto: D2 stopped\n\nWhy: step 1 is not built\n/);
+  assert.match(notice, /^slipway auto: D2 stopped\n\nWhy:\n\n```\nstep 1 is not built\n```\n/);
   // In a block its own backticks do not end, where a forge names nobody.
   assert.match(notice, /^````\nBlocked: which of ``` two, @someone\?\n\nCalls it was refused:\n- Bash: make it\n````$/m);
   assert.match(notice, /To go on: `slipway auto D2`/);
@@ -76,15 +76,21 @@ test('a session that changes the contract or closes a decision line stops the la
 test('a security finding stops the lane', async (t) => {
   const y = yard(t);
   y.lane(2, { steps: 2 });
-  y.acts({ 0: { review: '1 findings, fixed in abc123; security: 1' }, 1: { review: 'clean; security: 0' } });
+  // Not as the review writes it, so it may be one.
+  y.lane(3, {});
+  y.acts({ 0: { review: '1 findings, fixed in abc123; security: 1' }, 1: { review: 'clean, security: 1' }, 2: { review: 'clean; security: 0' } });
   assert.equal(await y.run(), 0);
-  const [stop] = y.events('stop');
-  assert.equal(stop.reason, 'the security reviewer had a finding: D2.1');
-  assert.equal(y.prompts().length, 1);
+  assert.deepEqual(y.events('stop').map((e) => e.reason), ['the security reviewer had a finding: D2.1', 'the security reviewer had a finding: D3.1']);
+  assert.equal(y.prompts().length, 2);
+  // A branch that moved is nobody's answer to it.
+  y.push('lane/D2', { 'src/d2/note.txt': 'moved\n' });
+  assert.equal(await y.run(), 0);
+  assert.equal(y.prompts().length, 2);
+  assert.match(y.notices('finished')[1].text, /Stopped:\n- D2 [^\n]*: the security reviewer had a finding: D2\.1\n/);
   // Named, it goes on: the operator has been told of that one.
   assert.equal(await y.run({ named: [2] }), 0);
-  assert.deepEqual(y.prompts(), ['/slipway:build D2.1', '/slipway:build D2.2']);
-  assert.equal(y.events('proof').length, 1);
+  assert.deepEqual(y.prompts().slice(2), ['/slipway:build D2.2']);
+  assert.deepEqual(y.events('proof').map((e) => e.lane), [2]);
 });
 
 test('a red gate gets two fixes and no third', async (t) => {
@@ -97,7 +103,10 @@ test('a red gate gets two fixes and no third', async (t) => {
   // The end of the gate's output is what the session gets.
   assert.match(y.seen()[1].fixText, /`slipway run gate` ended with exit code 1[\s\S]*^```\nnot ok 7 - the thing\n```$/m);
   assert.equal(y.events('stop')[0].reason, 'the gate is still red after two fixes');
-  assert.match(y.comments(2).at(-1), /not ok 7 - the thing/);
+  // What it printed is for the operator; the forge gets where it is.
+  assert.match(y.notices('stopped')[0].text, /ended with exit code 1 on [\s\S]*^```\nnot ok 7 - the thing\n```$/m);
+  assert.match(y.comments(2).at(-1), /ended with exit code 1 on [0-9a-f]{40}\. Its output is in `slipway\/gate-D2\.log`/);
+  assert.doesNotMatch(y.comments(2).at(-1), /not ok 7/);
   assert.match(readFileSync(path.join(y.repo, '.git', 'slipway', 'gate-D2.log'), 'utf8'), /not ok 7/);
   // The operator names it: two more, of which it needs one.
   assert.equal(await y.run({ named: [2] }), 0);
@@ -142,6 +151,10 @@ test('changes the operator left in the worktree stop the lane and are kept', asy
   z.acts({ 0: { dirty: 'left.txt' } });
   assert.equal(await z.run(), 0);
   assert.match(z.events('stop')[0].reason, /its gate would prove another tree: left\.txt$/);
+  z.lane(3, {});
+  z.acts({ 1: { hide: 'src/shared.txt' } });
+  assert.equal(await z.run(), 0);
+  assert.match(z.events('stop')[1].reason, /^git is told not to look at files in .*: src\/shared\.txt$/);
   assert.equal(z.gates().length, 0);
 });
 

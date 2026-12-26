@@ -2,7 +2,8 @@
 // or the fix-forward, commits, pushes and records the review. FAKE_BUILDER names a JSON file, { acts, seen }: `acts`
 // has what the nth session does otherwise, and each session adds a line to the file `seen` names.
 //
-// An act: { say, cost, result } is how it ends; { blocked, noReview, review, noFix, half, dirty, edit, log } what it does;
+// An act: { say, cost, result } is how it ends; { blocked, noReview, review, noFix, half, dirty, hide, edit, log } what it
+// does, and { halfMerge, later } in a merge it is asked for: it leaves it unfinished, or the default branch moves meanwhile;
 // { kill, hold } ends the runner at `start`, `commit`, `push` or `end`, and with `hold`, a file, lives on until that is there.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -75,13 +76,16 @@ else if (!act.blocked) {
   if (fixText !== null && !act.noFix) {
     if (fixText.startsWith('Merge origin/main')) {
       spawnSync('git', ['merge', '--no-ff', '--no-commit', 'origin/main']);
-      for (const f of git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)) put(f, 'both\n');
-      await commit(`fix(lane): D${n} auto — merge main`);
+      if (!act.halfMerge) {
+        for (const f of git('diff', '--name-only', '--diff-filter=U').split('\n').filter(Boolean)) put(f, 'both\n');
+        await commit(`fix(lane): D${n} auto — merge main`);
+      }
+      if (act.later) git('push', '-q', 'origin', `${git('commit-tree', 'origin/main^{tree}', '-p', 'origin/main', '-m', 'later')}:refs/heads/main`);
     } else {
       put(`src/d${n}/fix${fixes + 1}.txt`, 'fixed\n');
       await commit(`fix(lane): D${n} auto — what the output shows`);
     }
-    if (!act.noReview) await comment(`D${n} fix reviewed: ${act.review ?? 'clean'}`);
+    if (!act.noReview && !act.halfMerge) await comment(`D${n} fix reviewed: ${act.review ?? 'clean'}`);
   } else if (step !== null && !ticked.includes(step)) {
     put(`src/d${n}/step${step}.txt`, 'built\n');
     put(plan, tickStep(readFileSync(plan, 'utf8'), step));
@@ -90,6 +94,10 @@ else if (!act.blocked) {
   } else if (act.edit) await commit('docs: an edit');
 }
 if (act.dirty) put(act.dirty, 'left\n');
+if (act.hide) {
+  git('update-index', '--skip-worktree', act.hide);
+  put(act.hide, 'hidden\n');
+}
 await reach('end');
 const result = { type: 'result', subtype: 'success', is_error: false, session_id: 's', result: said, total_cost_usd: act.cost ?? 1, permission_denials: act.refused ?? [], ...act.result };
 process.stdout.write(`${JSON.stringify(result)}\n`);

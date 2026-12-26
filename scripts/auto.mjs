@@ -1,19 +1,19 @@
 // `slipway auto`: the queue's lanes, one at a time, each built in fresh headless Claude sessions and proved (record 0007).
 // The script decides, from git, the plan, the lane's review comments and exit codes; what a session says is only passed on.
-import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, fstatSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, fstatSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate as turn, setTimeout as sleep } from 'node:timers/promises';
 import { digestFiles, laneWorktree } from './config.mjs';
 import { digest } from './digest.mjs';
-import { forge } from './forge.mjs';
-import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, showFile } from './git.mjs';
+import { forge, openPullRequest } from './forge.mjs';
+import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile } from './git.mjs';
 import { generateLedger, laneStops, setStatus } from './lane.mjs';
 import { notify } from './notify.mjs';
 import { CI_VALUES, contractOf, headerValue, parseDecisions, parsePlan, statusWord } from './plan.mjs';
-import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, spent } from './queue.mjs';
+import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, spent, tamperedLanes } from './queue.mjs';
 import { runCommand } from './run.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles } from './stops.mjs';
@@ -25,8 +25,9 @@ const MAX_FIXES = 2;
 const CI_WAIT_MS = 3 * 60 * 60 * 1000;
 const OUTPUT_TAIL = 12_000;
 const WORDS = 4000;
+const MOST_SAID = 10;
 
-/** Ends the lane, not the run. `more` has { words, decide, security, fit }, the fields of the log's `stop` event. */
+/** Ends the lane, not the run. `more` has { words, red, decide, security, limits, fit }, the fields of the log's `stop` event. */
 class Stop extends Error {
   constructor(reason, more = {}) {
     super(reason);
@@ -39,9 +40,11 @@ class RunEnd extends Error {}
 
 // ---- git ---------------------------------------------------------------------------------------------------
 
+/** Run git. What it answers is told from its being cut off, as by the signal that ends this process: that throws. */
 function tryGit(cwd, args, env = process.env) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28, env });
-  return { ok: r.status === 0, out: (r.stdout ?? '').trim(), err: (r.stderr || r.stdout || r.error?.message || '').trim() };
+  if (r.status === null || r.status > 128) throw new Error(`git ${args[0]} did not finish: ${r.error?.message ?? r.signal ?? `exit code ${r.status}`}`);
+  return { ok: r.status === 0, raw: r.stdout, out: r.stdout.trim(), err: (r.stderr || r.stdout).trim() };
 }
 function git(cwd, args) {
   const r = tryGit(cwd, args);
@@ -54,8 +57,32 @@ const commitOf = (cwd, ref) => {
 };
 const isIn = (cwd, commit, ref) => tryGit(cwd, ['merge-base', '--is-ancestor', commit, ref]).ok;
 /** The files that are changed or not yet known to git, ignored ones aside. */
-const dirtyFiles = (cwd) => git(cwd, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean).map((l) => l.trim().replace(/^\S+\s+/, ''));
+function dirtyFiles(cwd) {
+  const r = tryGit(cwd, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all']);
+  if (!r.ok) throw new Error(`git status: ${r.err}`);
+  return r.raw.split('\0').filter(Boolean).map((l) => l.slice(3));
+}
+/** The files git was told not to look at, so that no status shows how they differ from the commit. */
+const unwatchedFiles = (cwd) => git(cwd, ['ls-files', '-v']).split('\n').filter((l) => /^[Sa-z] /.test(l)).map((l) => l.slice(2));
 const merging = (cwd) => commitOf(cwd, 'MERGE_HEAD') !== null;
+
+/** What tells the changes that are not committed from any others: a hash of the files and what they hold. Null for none. */
+function printOf(cwd) {
+  const files = dirtyFiles(cwd);
+  const merge = commitOf(cwd, 'MERGE_HEAD');
+  if (!files.length && !merge) return null;
+  const hash = createHash('sha256').update(String(merge));
+  for (const f of files) {
+    hash.update(`\0${f}\0`);
+    try {
+      const file = path.join(cwd, f);
+      hash.update(lstatSync(file).isFile() ? readFileSync(file) : 'no file');
+    } catch {
+      hash.update('not there');
+    }
+  }
+  return hash.digest('hex');
+}
 
 // ---- text --------------------------------------------------------------------------------------------------
 
@@ -77,7 +104,9 @@ function endOfFile(file, length) {
     const { size } = fstatSync(fd);
     const buffer = Buffer.alloc(Math.min(size, length));
     readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    return `${size > length ? '[…]\n' : ''}${readable(buffer.toString('utf8')).trim()}`;
+    const text = buffer.toString('utf8');
+    // From the first whole line on: a secret cut in two would be known to nobody.
+    return size > length ? `[…]\n${readable(text.slice(text.indexOf('\n') + 1)).trim()}` : readable(text).trim();
   } finally {
     closeSync(fd);
   }
@@ -86,10 +115,41 @@ function endOfFile(file, length) {
 const duration = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
 const dollars = (x) => `$${x.toFixed(2)}`;
 
+const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTH(?!OR(?!IZ))|API_?KEY|(^|_)KEY(_|$)|(^|_)PAT$|WEBHOOK|DSN|CONNECTION_?STRING/i;
+
+/** Without the value of any environment variable whose name says it is a secret, nor a password in an address. */
+function masked(text, env) {
+  const secrets = Object.entries(env)
+    .filter(([name, value]) => SECRET_NAME.test(name) && value)
+    .flatMap(([, value]) => [value, ...value.split(/\r?\n/)])
+    .map((value) => value.trim())
+    .filter((value) => value.length >= 6)
+    .sort((a, b) => b.length - a.length);
+  const known = secrets.length ? text.replace(new RegExp(secrets.map(literal).join('|'), 'g'), '***') : text;
+  return known.replace(/(:\/\/)[^\s/@]*:[^\s/@]*@/g, '$1***@');
+}
+
+/** Without this machine's paths: the folders of `places`, each [folder, name], by name, and any other as `<path>`. */
+function withoutPaths(text, places) {
+  const pattern = (folder) => {
+    const [first, ...rest] = path.resolve(folder).split(/[\\/]+/);
+    const drive = /^([a-z]):$/i.exec(first)?.[1];
+    // As Windows, Git Bash and a JSON text each write it.
+    return new RegExp([drive ? `(?:${drive}:|/${drive})` : '', ...rest.map(literal)].join('[\\\\/]+') + '(?![\\w-])', process.platform === 'win32' ? 'gi' : 'g');
+  };
+  return places
+    .filter(([folder]) => path.dirname(path.resolve(folder)) !== path.resolve(folder)) // no name for a whole disk
+    .sort(([a], [b]) => b.length - a.length)
+    .reduce((t, [folder, name]) => t.replace(pattern(folder), `<${name}>`), text)
+    .replace(/(?<!\w)[a-z]:[\\/][^\s"'`<>|),;]*/gi, '<path>')
+    .replace(/(?<![\w:/.~>-])\/(?:home|Users|root|tmp|var|private|opt|mnt|usr|etc)\/[^\s"'`<>|),;]*/g, '<path>');
+}
+
 /** What a session said last, with the calls it was refused, for the operator to read. */
-function wordsOf(verdict) {
-  const calls = verdict.refused.map((r) => `- ${r.tool}: ${plain(String(r.input?.command ?? JSON.stringify(r.input ?? null))).slice(0, 200)}`);
-  return endOf(readable([verdict.text, ...(calls.length ? [`Calls it was refused:\n${calls.join('\n')}`] : [])].filter(Boolean).join('\n\n')).trim(), WORDS);
+function wordsOf(verdict, env) {
+  const calls = verdict.refused.map((r) => `- ${r.tool}: ${masked(plain(String(r.input?.command ?? JSON.stringify(r.input ?? null))), env).slice(0, 200)}`);
+  return endOf(masked(readable([verdict.text, ...(calls.length ? [`Calls it was refused:\n${calls.join('\n')}`] : [])].filter(Boolean).join('\n\n')).trim(), env), WORDS);
 }
 
 // ---- the run's own rules -----------------------------------------------------------------------------------
@@ -124,8 +184,10 @@ const ownEvents = (root, n) => readLog(root).filter((e) => e.lane === n && e.eve
 // ---- a lane's worktree --------------------------------------------------------------------------------------
 
 /**
- * What a lane's course works with: { run, lane, n, config, dir, branch, main, skip, waits, url }. `main` is the default
- * branch's ref on origin, `skip` what each of the runner's commits ends with, `waits` the lane's waits for the plan limit.
+ * What a lane's course works with: { run, lane, n, config, dir, branch, main, skip, waits, url, ours }. `main` is the
+ * default branch on origin: its ref, and once the lane is taken up the commit it was then, since a session's end fetches.
+ * `skip` is what each of the runner's commits ends with, `waits` the lane's waits for the plan limit, and `ours` that
+ * what is not committed in the worktree is a session's.
  */
 function laneWork(run, lane, config) {
   const { n, branch } = lane;
@@ -134,7 +196,7 @@ function laneWork(run, lane, config) {
   const named = headerValue(lane.plan, 'CI');
   const ci = config.forge === 'none' ? 'off' : CI_VALUES.includes(named) ? named : config.ci.default;
   const skip = ci === 'on' ? [] : ['-m', '[skip ci]'];
-  return { run, lane, n, config, dir, branch, main, ci, skip, waits: 0, url: null, out: (line) => run.out(`D${n}: ${line}`) };
+  return { run, lane, n, config, dir, branch, main, ci, skip, waits: 0, url: null, ours: false, out: (line) => run.out(`D${n}: ${line}`) };
 }
 
 const log = (w, event) => logEvent(w.run.root, { lane: w.n, ...event });
@@ -150,8 +212,16 @@ function brokenLimits(w, base) {
 const limitsStop = (broken, words) =>
   new Stop(`what limits the lane was changed while it ran: ${broken.join('; ')}`, {
     words,
+    limits: true,
     decide: 'whether the change stands. Keep it, pushed on the lane\'s branch, or take it back.',
   });
+
+/** The head the lane's last session began on, while nothing says that what it did was held to the lane's limits. */
+function uncheckedFrom(own) {
+  const i = own.findLastIndex((e) => e.event === 'session');
+  const seen = own.slice(i + 1).some((e) => e.event === 'checked' || (e.event === 'stop' && e.limits));
+  return i >= 0 && !seen ? own[i].head : null;
+}
 
 async function push(w) {
   const go = () => tryGit(w.dir, ['-c', 'credential.interactive=never', 'push', '-q', 'origin', `HEAD:refs/heads/${w.branch}`], quietEnv(w.dir));
@@ -177,7 +247,7 @@ async function settle(w, base, words) {
     const r = tryGit(w.dir, ['merge', '-q', '--ff-only', there]);
     if (!r.ok) throw new Stop(`${w.dir} could not be brought up to origin: ${plain(r.err)}`, { words });
   }
-  if (!isIn(w.dir, base, 'HEAD')) throw new Stop(`${w.branch} no longer holds ${base.slice(0, 12)}, which it had`, { words });
+  if (!isIn(w.dir, base, 'HEAD')) throw new Stop(`${w.branch} no longer holds ${base.slice(0, 12)}, which it had`, { words, limits: true });
   const broken = brokenLimits(w, base);
   if (broken.length) throw limitsStop(broken, words);
   if (headOf(w) !== commitOf(w.dir, there)) await push(w);
@@ -197,27 +267,34 @@ async function takeUp(w) {
   const own = ownEvents(run.root, n);
   const last = own.at(-1);
   const again = own.findLast((e) => e.event === 'stage' && e.stage === 'worktree')?.done === false;
-  const make = () => {
+  const make = async () => {
     const made = makeWorktree(run.root, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, again });
     if (made.branch !== w.branch) throw new Stop(`its worktree is on ${made.branch}, and its plan on origin is on ${w.branch}`);
+    await alive(run);
     if (made.setup) throw new Stop(`lane.setup ended with exit code ${made.setup} in ${dir}`);
   };
   if (again || !existsSync(dir)) await stage(w, 'worktree', make);
-  else make();
-  await alive(run);
+  else await make();
 
-  const cutOff = last?.event === 'session' || (last?.event === 'stage' && !last.done);
-  if (cutOff && merging(dir)) git(dir, ['merge', '--abort']);
+  // What a session left is the next one's to go on with, and any other change is the operator's. The log has what was
+  // there when a session ended; of one that was cut off it cannot, and what is there then counts as the session's.
+  const mark = own.findLast((e) => e.event === 'session' || e.left !== undefined);
+  const cutOff = last?.event === 'stage' && !last.done;
+  const sessions = mark?.event === 'session' || (mark !== undefined && mark.left === printOf(dir));
+  if ((cutOff || sessions) && merging(dir)) git(dir, ['merge', '--abort']);
   if (cutOff && last.stage === 'open') git(dir, ['checkout', 'HEAD', '--', `${path.posix.dirname(w.lane.planFile)}/README.md`, w.lane.planFile]);
-  // What a session of the runner's left is the next one's to go on with; before any, a change is the operator's.
   const dirty = dirtyFiles(dir);
-  if (dirty.length && !own.some((e) => e.event === 'session')) {
-    throw new Stop(`${dir} has changes that are not committed: ${dirty.slice(0, 5).join(', ')}`, { decide: 'commit and push them, or take them out.' });
+  if (!sessions && (dirty.length || merging(dir))) {
+    throw new Stop(`${dir} has changes that are not committed: ${dirty.slice(0, 5).join(', ') || 'a merge that is not finished'}`, { decide: 'commit and push them, or take them out.' });
   }
-  let base = last?.event === 'session' && last.head ? last.head : w.lane.head;
+  w.ours = true;
+  const unchecked = uncheckedFrom(own);
+  let base = unchecked ?? w.lane.head;
   // Cut off between the commit that opens the lane and its push: that commit changes the status, and is the runner's.
-  if (last?.stage === 'open' && !last.done && commitOf(dir, 'HEAD^') === base) base = headOf(w);
+  if (cutOff && last.stage === 'open' && commitOf(dir, 'HEAD^') === base) base = headOf(w);
   await settle(w, base);
+  if (unchecked) log(w, { event: 'checked', left: printOf(dir) });
+  w.main = commitOf(dir, w.main);
 }
 
 /** Move the plan to `in progress`, and see to it that the lane has its pull request. */
@@ -254,7 +331,9 @@ async function session(w, { kind, prompt, list = sessionList(w.config), ...about
   }
   const head = headOf(w);
   const id = randomUUID();
-  log(w, { event: 'session', id, kind, cap, head, ...about });
+  // Told to the log only once the session is over: a session that outlives this process cannot write its own end.
+  const key = randomUUID();
+  log(w, { event: 'session', id, kind, cap, head, seal: sealOf(key), ...about });
   const before = readFileSync(logPath(run.root));
   let verdict;
   try {
@@ -274,20 +353,22 @@ async function session(w, { kind, prompt, list = sessionList(w.config), ...about
     run.lock.setChild(undefined);
   }
   w.waits = verdict.waits;
-  const words = wordsOf(verdict);
+  const words = wordsOf(verdict, run.env);
   // The log says what the lane spent and what is proved, and a session can write to it.
   const kept = existsSync(logPath(run.root)) && before.equals(readFileSync(logPath(run.root)));
   if (!kept) writeFileSync(logPath(run.root), before);
-  const broken = brokenLimits(w, head);
-  log(w, { event: 'session-end', id, ended: verdict.ended, cost: verdict.cost });
+  // A merge begun and not committed is no work the next session is told of.
+  if (merging(dir)) tryGit(dir, ['merge', '--abort']);
+  log(w, { event: 'session-end', id, ended: verdict.ended, cost: verdict.cost, key, left: printOf(dir), ...(['fix', 'review'].includes(kind) ? { words } : {}) });
   w.out(`the session ended (${verdict.ended}), ${dollars(verdict.cost)}`);
   if (!kept) throw new Stop("a session changed the runner's own log, which was put back", { words });
-  if (broken.length) throw limitsStop(broken, words);
-  if (['sign-in', 'plan-limit', 'stopped'].includes(verdict.ended)) {
+  // The run ends with these; what the session did to the lane's limits is still told, now or by the next run's take-up.
+  if (['sign-in', 'plan-limit', 'stopped'].includes(verdict.ended) && !brokenLimits(w, head).length) {
     const resets = verdict.ended === 'plan-limit' && verdict.limit?.resetsAt ? `; it resets at ${new Date(verdict.limit.resetsAt).toISOString()}` : '';
     throw new RunEnd(`${verdict.reason}${resets}`);
   }
   await settle(w, head, words);
+  log(w, { event: 'checked', left: printOf(dir) });
   if (verdict.ended !== 'done') {
     const decide = verdict.ended === 'spend-limit' ? 'whether it may spend more. Raise "- Spend:" in its plan, pushed on its branch.' : undefined;
     throw new Stop(`its ${kind} session did not finish: ${verdict.reason}`, { words, decide });
@@ -309,10 +390,19 @@ async function comments(w) {
   return (await outside(w.run, 'the forge', () => forge(w.dir, w.config, 'comments', { mine: true }))).lines;
 }
 
-/** Stop on a finding of the security reviewer, fixed or not, that no stop has told the operator of before. */
+/**
+ * Stop on a finding of the security reviewer, fixed or not. Any word on security counts as one but the exact form of none.
+ * One a stop told of before is answered: the queue lets a lane go on after such a stop only when the operator names it.
+ */
 function heedSecurity(w, lines, words) {
   const told = ownEvents(w.run.root, w.n).flatMap((e) => (e.event === 'stop' && Array.isArray(e.security) ? e.security : []));
-  const found = lines.filter((l) => /^D\d+(\.\d+| fix) reviewed:/.test(l) && /;\s*security:(?!\s*0\s*$)/i.test(l) && !told.includes(l));
+  const found = lines.filter((l) => {
+    if (!/^D\d+(\.\d+| fix) reviewed:/.test(l) || !/security/i.test(l) || /; security: 0$/.test(l)) return false;
+    // Two reviews may say the same words: one answer is for one of them.
+    const i = told.indexOf(l);
+    if (i >= 0) told.splice(i, 1);
+    return i < 0;
+  });
   if (!found.length) return;
   const where = found.map((l) => /^D\d+(?:\.\d+| fix)/.exec(l)[0]).join(', ');
   throw new Stop(`the security reviewer had a finding: ${where}`, { security: found, words, decide: 'whether the finding and its fix are right. The review\'s comment and the findings commit have both.' });
@@ -473,7 +563,7 @@ async function buildSteps(w) {
   if (fixesOwed(w, lines) > 0) throw new Stop('a fix-forward is made and not reviewed', { words });
 }
 
-/** The gate on the lane's head, its output in a file. Null when it is green, else { what, said, output }. */
+/** The gate on the lane's head, its output in a file. Null when it is green, else { what, said, where, output }. */
 async function redGate(w, head) {
   const { run, n, dir, config } = w;
   if (ownEvents(run.root, n).some((e) => e.event === 'gate' && e.head === head)) return null;
@@ -495,7 +585,7 @@ async function redGate(w, head) {
     log(w, { event: 'gate', head, ms });
     return null;
   }
-  return { what: 'the gate', said: `\`slipway run gate\` ended with exit code ${code} on ${head}.`, output: endOfFile(file, OUTPUT_TAIL) };
+  return { what: 'the gate', said: `\`slipway run gate\` ended with exit code ${code} on ${head}.`, where: `\`slipway/${path.basename(file)}\` in the clone's git directory, on the machine it ran on`, output: endOfFile(file, OUTPUT_TAIL) };
 }
 
 const redText = ({ said, output }) =>
@@ -519,7 +609,7 @@ async function ciRun(w, head) {
         output = `the run's log could not be read: ${err.message}`;
       }
       w.out(`CI is red: ${url}`);
-      return { red: { what: 'CI', said: `The CI run ${url} is red on ${head}.`, output: endOf(readable(output).trim(), OUTPUT_TAIL) } };
+      return { red: { what: 'CI', said: `The CI run ${url} is red on ${head}.`, where: "the run's own log on the forge", output: endOf(readable(output).trim(), OUTPUT_TAIL) } };
     }
     if (state === 'cancelled') throw new Stop(`the CI run on ${head.slice(0, 12)} was cancelled: ${url}`, { decide: 'run it again on the forge.' });
     if (state === 'none' && waited >= run.graceMs) throw new Stop(`no CI run started on ${head.slice(0, 12)}`, { decide: 'why no run started, as when the pull request conflicts or a run needs an approval.' });
@@ -535,6 +625,8 @@ async function prove(w) {
   for (;;) {
     const dirty = dirtyFiles(w.dir);
     if (dirty.length) throw new Stop(`${w.dir} has changes that are not committed, so its gate would prove another tree: ${dirty.slice(0, 5).join(', ')}`, { decide: 'commit and push them, or take them out.' });
+    const unwatched = unwatchedFiles(w.dir);
+    if (unwatched.length) throw new Stop(`git is told not to look at files in ${w.dir}, so its gate might prove another tree: ${unwatched.slice(0, 5).join(', ')}`, { decide: 'have git look at them again, with `git update-index --no-skip-worktree --no-assume-unchanged`.' });
     const head = headOf(w);
     const own = ownEvents(w.run.root, w.n);
     const proof = own.findLast((e) => e.event === 'proof');
@@ -550,7 +642,7 @@ async function prove(w) {
     // Those of this try: a stop the operator answered begins the count again.
     const since = own.findLastIndex((e) => ['stop', 'proof'].includes(e.event));
     const fixes = own.slice(since + 1).filter((e) => e.event === 'session' && e.kind === 'fix' && e.cause === 'red').length;
-    if (fixes >= MAX_FIXES) throw new Stop(`${red.what} is still red after two fixes`, { words: `${red.said}\n\n${endOf(red.output, WORDS)}`, decide: 'what makes it red.' });
+    if (fixes >= MAX_FIXES) throw new Stop(`${red.what} is still red after two fixes`, { red: { said: red.said, where: red.where, output: endOf(masked(red.output, w.run.env), WORDS) }, decide: 'what makes it red.' });
     await fix(w, 'red', redText(red));
   }
 }
@@ -558,17 +650,27 @@ async function prove(w) {
 /** A lane's course, up to its proof. Each part first looks whether it is done, so a run that was cut off goes on. */
 async function runLane(run, lane, config) {
   const w = laneWork(run, lane, config);
-  await takeUp(w);
-  await open(w);
-  const merged = await mergeDefault(w);
-  await checkFit(w);
-  await buildSteps(w);
-  if (!merged) {
-    if (!(await mergeDefault(w))) throw new Stop(`${w.dir} has changes no step committed, so ${config.defaultBranch} cannot be merged in: ${dirtyFiles(w.dir).slice(0, 5).join(', ')}`);
-    // A conflict's fix-forward is reviewed in its own session; this only looks.
+  try {
+    await takeUp(w);
+    await open(w);
+    const merged = await mergeDefault(w);
+    await checkFit(w);
     await buildSteps(w);
+    if (!merged) {
+      if (!(await mergeDefault(w))) throw new Stop(`${w.dir} has changes no step committed, so ${config.defaultBranch} cannot be merged in: ${dirtyFiles(w.dir).slice(0, 5).join(', ')}`);
+      // A conflict's fix-forward is reviewed in its own session; this only looks.
+      await buildSteps(w);
+    }
+    await prove(w);
+  } catch (err) {
+    // For the log's `stop`: what is there now is not the operator's, and what differs from it later is.
+    if (w.ours && !(err instanceof RunEnd)) {
+      try {
+        err.left = printOf(w.dir);
+      } catch {} // the stop itself matters more
+    }
+    throw err;
   }
-  await prove(w);
 }
 
 // ---- notices -----------------------------------------------------------------------------------------------
@@ -578,12 +680,24 @@ async function send(run, config, event, text, more = {}) {
   if (failed) run.out(failed);
 }
 
-/** A lane's notice, from the event of the log that ended it. */
-function noticeText(run, config, lane, event) {
+/** What the lane's fix-forwards and the reviews of them said last, since the proof before this one. */
+function saidSince(run, lane, event) {
+  const own = ownEvents(run.root, lane.n);
+  const end = own.findLastIndex((e) => e.event === event.event && e.at === event.at);
+  const since = own.slice(0, Math.max(0, end)).findLastIndex((e) => e.event === 'proof');
+  return own.slice(since + 1, end).filter((e) => e.event === 'session-end' && e.words).map((e) => e.words);
+}
+
+/**
+ * A lane's notice, from the event of the log that ended it. What a session or a command wrote, file names too, stands in
+ * a code block. `posted` is for the forge, where more people read: a red command's output is not in it, only where it is.
+ */
+function noticeText(run, config, lane, event, posted) {
   const name = `D${lane.n}`;
   const lines = [];
   if (event.event === 'stop') {
-    lines.push(`slipway auto: ${name} stopped`, '', `Why: ${plain(String(event.reason))}`);
+    lines.push(`slipway auto: ${name} stopped`, '', 'Why:', '', fenced(plain(String(event.reason))));
+    if (event.red) lines.push('', `${event.red.said} Its output is in ${event.red.where}.`, ...(posted ? [] : ['', 'The end of it:', '', fenced(event.red.output || '(nothing)')]));
     if (event.words) lines.push('', 'The last words it has:', '', fenced(event.words));
     lines.push('', `To decide: ${event.decide ?? 'whether the runner tries again or you finish the lane.'}`);
     lines.push('', `To go on: \`slipway auto ${name}\` in the main checkout, or \`/slipway:build ${name}\` to take the lane over.`);
@@ -593,8 +707,15 @@ function noticeText(run, config, lane, event) {
   lines.push(`slipway auto: ${name} is ready`, '', 'Every step is built and reviewed.', '');
   lines.push(`- Head: ${event.head}`, `- Gate: \`slipway run gate\` green in ${duration(event.ms)}, on ${process.platform}`, `- CI: ${ci}`);
   const stops = laneStops(run.root, config, lane)?.stops ?? [];
+  const said = saidSince(run, lane, event);
   if (stops.length) lines.push('', 'To decide before it merges:', '', fenced(stops.map((s) => plain(s)).join('\n')));
-  else lines.push('', 'To decide: nothing it knows of.');
+  else if (!said.length) lines.push('', 'To decide: nothing it knows of.');
+  if (said.length) {
+    lines.push('', 'What its fix-forward and review sessions said last. A decision one of them took is told here and nowhere else:');
+    // A comment on a forge has a longest length.
+    if (said.length > MOST_SAID) lines.push('', `(the last ${MOST_SAID} of ${said.length}; the runner's log has them all)`);
+    for (const words of said.slice(-MOST_SAID)) lines.push('', fenced(words));
+  }
   if (contractOf(lane.plan).autonomy === 'to-merge') lines.push('', 'Its plan is to-merge. The runner does not merge yet, so it waits for you.');
   lines.push('', `To go on: \`/slipway:ship ${name}\`.`);
   return lines.join('\n');
@@ -602,22 +723,15 @@ function noticeText(run, config, lane, event) {
 
 /** Tell the operator how a lane ended: a comment on its pull request, and `auto.notify`. The log keeps that it was told. */
 async function tell(run, config, lane, event) {
-  const text = noticeText(run, config, lane, event);
-  let url = null;
-  let there = config.forge === 'none';
-  if (!there) {
-    try {
-      url = (await forge(run.root, config, 'pr', { branch: lane.branch })).lines[0].split(' ').at(-1);
-      there = true;
-    } catch {
-      run.out(`D${lane.n}: its pull request cannot be read, so the notice is no comment there`);
-    }
-  }
-  if (there) {
+  const text = masked(noticeText(run, config, lane, event, false), run.env);
+  const url = await outside(run, 'the forge', () => openPullRequest(run.root, config, lane.branch));
+  if (config.forge !== 'none' && url === null) run.out(`D${lane.n}: it has no open pull request, so the notice is no comment there`);
+  else {
+    const places = [[laneWorktree(config, run.root, lane.n), 'worktree'], [run.root, 'checkout'], [run.pluginRoot, 'plugin'], [tmpdir(), 'tmp'], [homedir(), 'home']];
     const folder = mkdtempSync(path.join(tmpdir(), 'slipway-notice-'));
     try {
       const bodyFile = path.join(folder, 'notice.md');
-      writeFileSync(bodyFile, `${text}\n`);
+      writeFileSync(bodyFile, `${withoutPaths(masked(noticeText(run, config, lane, event, true), run.env), places)}\n`);
       await outside(run, 'the forge', () => forge(run.root, config, 'comment', { branch: lane.branch, bodyFile }));
     } finally {
       rmSync(folder, { recursive: true, force: true });
@@ -627,11 +741,19 @@ async function tell(run, config, lane, event) {
   logEvent(run.root, { lane: lane.n, event: 'told' });
 }
 
-/** The proof or stop a lane ended on, on the head its branch has, when a run was cut off before it was told. */
+/** The proof or stop that holds for a lane as it stands, when a run was cut off before it was told. */
 function untold(root, lane) {
-  if (lane.state !== 'ready' && !lane.logged) return null;
   const last = readLog(root).findLast((e) => e.lane === lane.n);
-  return last && ['proof', 'stop'].includes(last.event) && last.head === lane.head ? last : null;
+  if (last?.event === 'stop') return lane.logged ? last : null;
+  return last?.event === 'proof' && lane.state === 'ready' && last.head === lane.head ? last : null;
+}
+
+/** The lanes a session wrote about in the log after its runner had died, and that no stop has told of yet. */
+function untoldTampering(root) {
+  const events = readLog(root);
+  const i = events.findLastIndex((e) => e.event === 'run');
+  const before = (events[i]?.tampered ?? []).filter((n) => !events.slice(i).some((e) => e.lane === n && e.event === 'stop'));
+  return [...new Set([...before, ...tamperedLanes(root)])];
 }
 
 /** What the run leaves: the lanes that are ready, stopped, waiting or not reached, and what it cost. */
@@ -678,13 +800,32 @@ export async function runAuto(root, { named = [], max = Infinity, pluginRoot, ou
   try {
     const problem = claudeProblem(env);
     if (problem) throw new Error(problem);
-    const began = readLog(root).length;
     const fetched = async () => {
-      await outside(run, 'origin', () => fetchOrigin(root));
-      return originBranches(root);
+      const head = await outside(run, 'origin', () => {
+        fetchOrigin(root);
+        return remoteHead(root);
+      });
+      return { branches: originBranches(root), config: defaultConfig(root, head) };
     };
-    let branches = await fetched();
-    let config = defaultConfig(root);
+    let { branches, config } = await fetched();
+    const tampered = untoldTampering(root);
+    logEvent(root, { event: 'run', ...(tampered.length ? { tampered } : {}) });
+    const began = readLog(root).length;
+    if (tampered.length) {
+      // In this run, so that naming the lane now, before anyone was told, does not take the stop up.
+      const lanes = laneQueue(root, config, { branches });
+      for (const n of tampered) {
+        const dir = laneWorktree(config, root, n);
+        logEvent(root, {
+          lane: n,
+          event: 'stop',
+          head: lanes.find((l) => l.n === n)?.head ?? null,
+          reason: "a session wrote to the runner's own log after its runner had died; what it wrote there is not counted",
+          decide: 'whether what the session did stands. Its commits are on the lane\'s branch.',
+          left: existsSync(dir) ? printOf(dir) : null,
+        });
+      }
+    }
     let queue = runQueue(root, config, { named, began, branches });
     const taken = new Map();
     let failed = false;
@@ -710,17 +851,18 @@ export async function runAuto(root, { named = [], max = Infinity, pluginRoot, ou
           await runLane(run, lane, config);
           taken.set(lane.n, 'ready');
         } catch (err) {
-          await alive(run);
           if (err instanceof RunEnd) throw err;
+          // A run told to end still logs why the lane stopped. An error may be the signal's own doing, as in a child it ended.
+          if (!(err instanceof Stop)) await alive(run);
           const head = commitOf(root, `refs/remotes/origin/${lane.branch}`) ?? lane.head;
-          logEvent(root, { lane: lane.n, event: 'stop', head, reason: plain(err.message), ...(err instanceof Stop ? err.more : {}) });
+          logEvent(root, { lane: lane.n, event: 'stop', head, reason: plain(err.message), left: err.left, ...(err instanceof Stop ? err.more : {}) });
           taken.set(lane.n, 'stopped');
           out(`D${lane.n}: stopped: ${plain(err.message)}`);
+          await alive(run);
         }
         const last = readLog(root).findLast((e) => e.lane === lane.n);
         if (['proof', 'stop'].includes(last.event)) await tell(run, config, lane, last);
-        branches = await fetched();
-        config = defaultConfig(root);
+        ({ branches, config } = await fetched());
         queue = laneQueue(root, config, { named, began, branches }).filter((l) => !named.length || named.includes(l.n));
       }
     } catch (err) {

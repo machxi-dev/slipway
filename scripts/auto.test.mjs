@@ -90,34 +90,7 @@ test('with CI on the run on the pushed head is waited for, and a red one is fixe
   const y = yard(t, { forge: 'github' });
   y.lane(2, { ci: 'on' });
   y.lane(3, { ci: 'at-ship' });
-  // A forge whose runs start late, are red until the lane has a fix, and whose comments are kept in a file.
-  const fake = path.join(y.parent, 'gh.mjs');
-  writeFileSync(
-    fake,
-    `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-const [a, b, ...args] = process.argv.slice(2);
-const at = (f) => ${JSON.stringify(`${y.parent}/`)} + f;
-const has = (flag) => args[args.indexOf(flag) + 1];
-const file = at('comments-' + (b === 'list' || b === 'create' ? 'x' : args[0]).replace(/\\W/g, '-'));
-if (a === 'pr' && b === 'list') console.log(existsSync(at('pr-' + has('--head').replace(/\\W/g, '-'))) ? JSON.stringify([{ url: 'https://forge/pr/' + has('--head') }]) : '[]');
-else if (a === 'pr' && b === 'create') { writeFileSync(at('pr-' + has('--head').replace(/\\W/g, '-')), ''); console.log('https://forge/pr/' + has('--head')); }
-else if (a === 'pr' && b === 'comment') appendFileSync(file, JSON.stringify({ body: readFileSync(has('--body-file'), 'utf8'), viewerDidAuthor: true }) + '\\n');
-else if (a === 'pr' && b === 'view' && has('--json') === 'comments') console.log(JSON.stringify({ comments: existsSync(file) ? readFileSync(file, 'utf8').trim().split('\\n').map((l) => JSON.parse(l)) : [] }));
-else if (a === 'pr' && b === 'view') console.log(JSON.stringify({ number: 1, state: 'OPEN', isDraft: true, mergeable: 'MERGEABLE', url: 'https://forge/pr/' + args[0] }));
-else if (a === 'run' && b === 'list') {
-  const sha = has('--commit');
-  const asked = at('run-' + sha);
-  const n = existsSync(asked) ? readFileSync(asked, 'utf8').length : 0;
-  appendFileSync(asked, '.');
-  const fixed = execFileSync('git', ['log', '--format=%s', sha], { encoding: 'utf8' }).includes(' auto ');
-  const run = (status, conclusion) => [{ headSha: sha, status, conclusion, url: 'https://forge/run/1', databaseId: 1 }];
-  console.log(JSON.stringify(n === 0 ? [] : n === 1 ? run('in_progress', null) : run('completed', fixed ? 'success' : 'failure')));
-} else if (a === 'run' && b === 'view') console.log('the failing log');
-`,
-  );
-  process.env.SLIPWAY_GH = fake;
-  t.after(() => delete process.env.SLIPWAY_GH);
+  y.forge();
   assert.equal(await y.run({ graceMs: 60_000 }), 0);
   assert.deepEqual(y.prompts(), ['/slipway:build D2.1', '/slipway:build D2 --fix', '/slipway:build D3.1'], y.out.join('\n'));
   assert.match(y.seen()[1].fixText, /The CI run https:\/\/forge\/run\/1 is red[\s\S]*the failing log/);

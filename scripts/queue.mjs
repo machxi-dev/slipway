@@ -1,5 +1,6 @@
 // The queue of `slipway auto`: which lane is next, why another is not, and the runner's log (record 0007).
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, ConfigError, normalize } from './config.mjs';
@@ -20,23 +21,36 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
 
 /**
  * Every event the log holds, in order: { at, lane, event, ... }, where `event` is
+ * - `run`, at each start, the one event of no lane: { tampered }, the lanes tamperedLanes found, if any;
  * - `stage`, around what the runner itself does in the worktree: { stage, done }, `stage` being `worktree`, `open` or
  *   `merge-in`, and `done` false before it and true after. Where it ends the log, a run was cut off in it;
- * - `session`, before one starts: { id, kind, cap, head }, `kind` being `step`, `review`, `fix`, `fit` or `ship`, with
- *   `step` its number, or `cause`, `red` or `merge`, for a fix;
- * - `session-end`: { id, ended, cost };
+ * - `session`, before one starts: { id, kind, cap, head, seal }, `kind` being `step`, `review`, `fix`, `fit` or `ship`,
+ *   with `step` its number, or `cause`, `red` or `merge`, for a fix; `seal` is sealOf of a key no session is told;
+ * - `session-end`: { id, ended, cost, key, left }, `key` that key and `left` a print of what the session left uncommitted,
+ *   with `words`, what a fix or review session said last;
+ * - `checked`, the lane's limits seen to be as they were before its last session: { left };
  * - `fit`, a plan judged to fit still: { main }, the default branch's commit it was judged against;
  * - `gate`, a green gate alone: { head, ms };
  * - `proof`, a green gate, with CI where the lane has it: { head, ms, ci };
- * - `stop`: { head, reason, decide }, with `words`, what a session said, `security`, the review comments' lines that
- *   told of a finding, and `fit`, the default branch's commit the plan does not fit;
+ * - `stop`: { head, reason, decide, left }, with `words`, what a session said, `red`, the red command's { said, where,
+ *   output }, `security`, the review comments' lines that told of a finding, `limits`, that it was for what limits the
+ *   lane or for a branch that lost a commit, and `fit`, the default branch's commit the plan does not fit;
  * - `told`: the notice of the proof or the stop before it was given;
  * - `merge`, one per stage it reached: { stage, head }. The first records the ship commit's hash as soon as the ship
  *   session has pushed it, and again when a fix-forward moves the branch: it alone says that the commit is the runner's.
  *
- * `head` is the lane branch's commit on origin. A line that is no event, as one cut short by a crash, is skipped.
+ * `head` is the lane branch's commit on origin. A line that is no event, as one cut short by a crash, is skipped, and so
+ * is one the runner cannot have written (genuine).
  */
-export function readLog(cwd) {
+export const readLog = (cwd) => genuine(readLines(cwd)).events;
+
+/** The lanes whose session wrote to the log after its runner died, where no run has begun since. */
+export const tamperedLanes = (cwd) => genuine(readLines(cwd)).tampered;
+
+/** What a session's `session` event has of the key that only its `session-end` tells. */
+export const sealOf = (key) => createHash('sha256').update(key).digest('hex');
+
+function readLines(cwd) {
   let text;
   try {
     text = readFileSync(logPath(cwd), 'utf8');
@@ -47,11 +61,35 @@ export function readLog(cwd) {
   return text.split('\n').flatMap((line) => {
     try {
       const e = JSON.parse(line);
-      return Number.isInteger(e?.lane) && typeof e.event === 'string' ? [e] : [];
+      return typeof e?.event === 'string' && (Number.isInteger(e.lane) || e.event === 'run') ? [e] : [];
     } catch {
       return [];
     }
   });
+}
+
+/**
+ * The events without those a session added once its runner had died: { events, tampered }. While a session runs, the
+ * runner writes nothing, and ends it with the key its seal was made of, which it kept to itself. So what follows a
+ * sealed session is the runner's only from that end on, or from the next run's start.
+ */
+function genuine(all) {
+  let open = null;
+  let tampered = new Set();
+  const events = all.filter((e) => {
+    if (e.event === 'run') {
+      open = null;
+      tampered = new Set();
+    } else if (open) {
+      if (e.event !== 'session-end' || e.id !== open.id || typeof e.key !== 'string' || sealOf(e.key) !== open.seal) {
+        tampered.add(open.lane);
+        return false;
+      }
+      open = null;
+    } else if (e.event === 'session' && typeof e.seal === 'string') open = e;
+    return true;
+  });
+  return { events, tampered: [...tampered] };
 }
 
 /** Add an event to the log. */
@@ -92,11 +130,11 @@ export function leftToSpend(plan, events, n) {
 
 /**
  * The config the runner obeys: the one on origin's default branch, as fetched. Origin says which branch that is, since a
- * checkout's config may name another, and a branch or a commit that is only here may be a lane's.
+ * checkout's config may name another, and a branch or a commit that is only here may be a lane's. `branch` is what it
+ * says, when it was asked already.
  */
-export function defaultConfig(root) {
-  const branch = remoteHead(root);
-  if (branch === null) throw usage('origin does not say which branch is its default one: slipway auto needs an origin it can reach, whose HEAD is a branch it has');
+export function defaultConfig(root, branch = remoteHead(root)) {
+  if (branch === null) throw usage('origin does not say which branch is its default one: slipway auto needs an origin whose HEAD is a branch it has');
   const file = `${CONFIG_FILE} on origin/${branch}`;
   const text = showFile(root, `refs/remotes/origin/${branch}`, CONFIG_FILE);
   if (text === null) throw usage(`no ${file}, and slipway auto obeys no other`);
@@ -127,12 +165,15 @@ function standing({ lane, known, events, head, named, began }) {
 
   const own = events.filter((e) => e.lane === n && e.event !== 'told');
   const last = own.at(-1);
-  // What came after a stop, as a run that named the lane, has taken its place.
-  if (last?.event === 'stop' && last.head === head && !(named.includes(n) && events.indexOf(last) < began)) {
+  const runners = contract.autonomy === 'to-merge' && own.some((e) => e.event === 'merge' && e.head === head);
+  const shipped = status === 'shipped' && !runners;
+  // What came after a stop, as a run that named the lane, has taken its place. A branch that moved is an answer to any
+  // stop but a security finding's, which only the operator's word releases: anyone's push moves a branch.
+  const holds = last?.event === 'stop' && (last.head === head || (last.security?.length > 0 && !shipped));
+  if (holds && !(named.includes(n) && events.indexOf(last) < began)) {
     return at('stopped', [plain(String(last.reason ?? '')) || 'no reason was logged'], { logged: true });
   }
-  const runners = contract.autonomy === 'to-merge' && own.some((e) => e.event === 'merge' && e.head === head);
-  if (status === 'shipped' && !runners) return at('ready', ['it has a ship commit the runner did not make, which has not merged']);
+  if (shipped) return at('ready', ['it has a ship commit the runner did not make, which has not merged']);
   const waitsFor = contract.needs.filter((m) => !known.shipped.has(m)).sort((a, b) => a - b);
   if (waitsFor.length) return at('waits', [], { waitsFor });
   const proof = own.findLast((e) => e.event === 'proof');
@@ -147,7 +188,8 @@ function standing({ lane, known, events, head, named, began }) {
  * - `waits`: a lane it needs has not merged, `waitsFor` naming each;
  * - `ready`: it waits for the operator to ship it;
  * - `stopped`: `why` says for what, `logged` that the words are the log's, which a session may have written; a logged
- *   stop is tried again once the branch has moved, or when `named` has the lane's number;
+ *   stop is tried again once the branch has moved, or when `named` has the lane's number, and one for a security finding
+ *   only when it is named;
  * - `off`: the operator's, and no part of the queue.
  *
  * `began` is how many events the log held when the run began, readLog(root).length. A run that reads the queue again

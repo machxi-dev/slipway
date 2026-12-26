@@ -5,7 +5,7 @@ import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { RUNNER_LOCK, acquire, lockPath } from './lock.mjs';
 import { parsePlan } from './plan.mjs';
-import { defaultConfig, laneQueue, leftToSpend, logEvent, logPath, nextLane, readLog, runOrder, spent } from './queue.mjs';
+import { defaultConfig, laneQueue, leftToSpend, logEvent, logPath, nextLane, readLog, runOrder, sealOf, spent, tamperedLanes } from './queue.mjs';
 import { fakeClaude, git, slipway, tempRepo } from './testing.mjs';
 
 const write = (repo, p, text) => {
@@ -161,6 +161,41 @@ test('a stopped lane is tried again when its branch moved or when it is named', 
   assert.equal(states(repo).D2, 'start');
 });
 
+test('a stop for a security finding is released by naming the lane alone', (t) => {
+  const repo = clone(t);
+  const head = lane(repo, 2, MERGE);
+  logEvent(repo, { lane: 2, event: 'stop', head, reason: 'a finding', security: ['D2.1 reviewed: clean; security: 1'] });
+  assert.equal(states(repo).D2, 'stopped');
+  push(repo, 'lane/D2', { 'src/d2/a.mjs': 'a\n' });
+  assert.deepEqual([states(repo).D2, states(repo, 2).D2], ['stopped', 'start']);
+  // The operator who ships it has answered too.
+  shipCommit(repo, 2, MERGE);
+  assert.equal(states(repo).D2, 'ready');
+});
+
+test('what a session wrote to the log after its runner died is no event', (t) => {
+  const repo = clone(t);
+  lane(repo, 2, MERGE);
+  const key = 'only the runner has it';
+  const names = () => readLog(repo).map((e) => e.event);
+  logEvent(repo, { event: 'run' });
+  logEvent(repo, { lane: 2, event: 'session', id: 'a', kind: 'step', cap: 8, seal: sealOf(key) });
+  for (const more of [{}, { key: 'a guess' }]) logEvent(repo, { lane: 2, event: 'session-end', id: 'a', ended: 'done', cost: 0, ...more });
+  logEvent(repo, { lane: 3, event: 'proof', head: 'x' });
+  assert.deepEqual(names(), ['run', 'session']);
+  assert.deepEqual(tamperedLanes(repo), [2]);
+  assert.equal(spent(readLog(repo), 2), 8);
+  // The runner's own end, and what a later run writes.
+  logEvent(repo, { lane: 2, event: 'session-end', id: 'a', ended: 'done', cost: 1, key });
+  logEvent(repo, { lane: 2, event: 'checked', left: null });
+  assert.deepEqual(names(), ['run', 'session', 'session-end', 'checked']);
+  logEvent(repo, { lane: 2, event: 'session', id: 'b', kind: 'step', cap: 8, seal: sealOf(key) });
+  logEvent(repo, { event: 'run' });
+  logEvent(repo, { lane: 2, event: 'stop', head: 'x', reason: 'red' });
+  assert.deepEqual(names().slice(4), ['session', 'run', 'stop']);
+  assert.deepEqual(tamperedLanes(repo), []);
+});
+
 test('naming a lane takes up the stop it had before the run, and none from the run itself', (t) => {
   const repo = clone(t);
   const head = lane(repo, 2, MERGE);
@@ -288,8 +323,8 @@ test("the runner obeys the default branch's config, not the checkout's", (t) => 
   assert.throws(() => defaultConfig(repo), /no slipway\.config\.json on origin\/main/);
   git(repo, 'remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git'));
   const r = slipway(repo, ['auto', '--dry-run']);
-  assert.equal(r.code, 2);
-  assert.match(r.stderr, /origin does not say which branch is its default one/);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /^slipway auto: git ls-remote origin: /);
 });
 
 test('a second runner in the clone is refused', async (t) => {

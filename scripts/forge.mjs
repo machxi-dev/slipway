@@ -109,6 +109,13 @@ export function runState(runs, sha) {
   return { state: 'green', run: mine[0] };
 }
 
+/** The address of a branch's open pull request, or null when the forge says that it has none. Throws when it cannot be read. */
+export function openPullRequest(root, config, branch) {
+  if (config.forge === 'none') return null;
+  const open = JSON.parse(gh(root, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url', '--limit', '1']) || '[]');
+  return open.length ? open[0].url : null;
+}
+
 /**
  * Run one verb. `opts`: plan, title, bodyFile, sha, wait, log, mine, branch. Resolves to { code, lines } — lines to print.
  */
@@ -126,8 +133,8 @@ export async function forge(root, config, verb, opts = {}) {
       if (inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) throw usage(`--plan ${opts.plan}: not in this repository`);
       const pr = prFromPlan(root, opts.plan);
       const title = opts.title ?? pr.title;
-      const open = JSON.parse(gh(root, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url', '--limit', '1']) || '[]');
-      if (open.length) return { code: 0, lines: [open[0].url] };
+      const open = openPullRequest(root, config, branch);
+      if (open !== null) return { code: 0, lines: [open] };
       // A lane just opened has no commit of its own, and a forge refuses a pull request with nothing in it:
       // the pull request waits for the first step, whose build opens it with the same verb.
       git(root, ['fetch', '-q', 'origin', config.defaultBranch]);

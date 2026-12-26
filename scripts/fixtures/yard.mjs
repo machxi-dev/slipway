@@ -71,6 +71,12 @@ export function yard(t, { forge = 'none', config = {} } = {}) {
     gates: () => lines(path.join(parent, 'gates.jsonl')),
     notices: (event) => lines(path.join(parent, 'notices.jsonl')).filter((x) => !event || x.event === event),
     comments: (n) => lines(path.join(repo, '.git', 'slipway', 'comments', `lane-D${n}.jsonl`)),
+    /** Put gh.mjs in the place of `gh`, its files in the parent folder. */
+    forge() {
+      process.env.SLIPWAY_GH = path.join(PLUGIN_ROOT, 'scripts', 'fixtures', 'gh.mjs');
+      process.env.FAKE_GH = parent;
+      t.after(() => ['SLIPWAY_GH', 'FAKE_GH'].forEach((name) => delete process.env[name]));
+    },
     dir: (n) => path.join(parent, `repo-D${n}`),
     head: (n) => git(repo, 'rev-parse', `refs/remotes/origin/lane/D${n}`),
     subjects: (n) => git(repo, 'log', '--first-parent', '--format=%s', `refs/remotes/origin/lane/D${n}`).split('\n'),

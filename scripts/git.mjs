@@ -51,20 +51,23 @@ export function quietEnv(cwd) {
   return env;
 }
 
-/** The default branch as origin itself names it now, by its short name, or null when origin does not say. */
+const readFailure = (command, err) => new Error(`git ${command} origin: ${(err.stderr || (err.code === 'ETIMEDOUT' ? 'it took too long' : err.message)).trim()}`);
+
+/** The default branch as origin itself names it now, by its short name, or null when it names none. Throws when origin cannot be read. */
 export function remoteHead(cwd) {
+  let out;
   try {
-    const out = execFileSync('git', ['-c', 'credential.interactive=never', 'ls-remote', '--symref', 'origin', 'HEAD'], {
+    out = execFileSync('git', ['-c', 'credential.interactive=never', 'ls-remote', '--symref', 'origin', 'HEAD'], {
       cwd,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       env: quietEnv(cwd),
       timeout: FETCH_TIMEOUT_MS,
     });
-    return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out)?.[1] ?? null;
-  } catch {
-    return null;
+  } catch (err) {
+    throw readFailure('ls-remote', err);
   }
+  return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out)?.[1] ?? null;
 }
 
 /** Fetch every branch origin has, and drop the refs of those it no longer has. Throws when origin cannot be read. */
@@ -78,7 +81,7 @@ export function fetchOrigin(cwd, timeout = 2 * 60_000) {
       timeout,
     });
   } catch (err) {
-    throw new Error(`git fetch origin: ${(err.stderr || (err.code === 'ETIMEDOUT' ? 'it took too long' : err.message)).trim()}`);
+    throw readFailure('fetch', err);
   }
 }
 
