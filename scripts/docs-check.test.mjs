@@ -99,6 +99,8 @@ test('docs-check refuses an Autonomy, Needs or Spend value it does not know', (t
   ]);
   write(repo, 'docs/plan/D4.md', withHeader('- Needs: D3, D4'));
   assert.deepEqual(check(repo).problems, ['docs/plan/D4.md:6: D4 cannot need itself']);
+  write(repo, 'docs/plan/D4.md', withHeader('- Migrations: no', '- Migrations: yes'));
+  assert.deepEqual(check(repo).problems, ['docs/plan/D4.md:7: a second "- Migrations:" line; keep one']);
   write(repo, 'docs/plan/D4.md', withHeader('- Autonomy: to-merge', '- Needs: D3, D2', '- Spend: $5 per step, $4 for the ship'));
   assert.equal(check(repo).code, 0, check(repo).problems.join('\n'));
 });

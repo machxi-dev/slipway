@@ -152,9 +152,9 @@ export function normalize(raw, file = CONFIG_FILE) {
   const auto = { stopPaths: strings(autoIn.stopPaths, 'auto.stopPaths', []) };
   if (Array.isArray(auto.stopPaths)) {
     for (const glob of auto.stopPaths) {
-      // Such a glob matches no file, so the stop it was written for would never hold.
-      if (isString(glob) && (/^(?:\/|\.\.?\/|!|[A-Za-z]:)|\/$/.test(glob) || glob.includes('\\'))) {
-        bad('auto.stopPaths', `"${glob}" is not a glob relative to the repository, such as "db/**"`);
+      // Such a glob matches no file, so the stop it was written for would never hold. `[` is a literal in real paths.
+      if (isString(glob) && (glob !== glob.trim() || /^!|^[A-Za-z]:|[\\{}]/.test(glob) || glob.split('/').some((s) => ['', '.', '..'].includes(s)))) {
+        bad('auto.stopPaths', `"${glob}" is not a glob relative to the repository, such as "db/**", with **, * and ? as its only wildcards`);
       }
     }
   }

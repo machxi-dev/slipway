@@ -90,13 +90,13 @@ For a repository that is itself a published artefact. With `release` set, a ship
 
 ### `auto`
 
-Optional. Each plan's header says how far its lane may go without you, `- Autonomy: off | to-ready | to-merge`, `off` where there is no line, and which lanes must have merged first, `- Needs: none | D9, D11`. `slipway docs-check` refuses a `to-merge` plan that is bound to stop: a major release, migrations, a `By hand` item in its definition of done, or a step whose `Paths:` names a stop path. Nothing runs a lane alone yet; you still start each command.
+Optional. Each plan's header says how far its lane may go without you, `- Autonomy: off | to-ready | to-merge`, `off` where there is no line, and which lanes must have merged first, `- Needs: none | D9, D11`. `slipway docs-check` refuses a `to-merge` plan that is bound to stop: a major release, a `Migrations:` line that does not say `no`, a `By hand` item in its definition of done, or a step whose `Paths:` names a stop path. Nothing runs a lane alone yet; you still start each command.
 
 Some paths are always stop paths, because they prove or limit the lane: `slipway.config.json`, `slipway.budget.json`, `.github/workflows/**`, `.github/actions/**`, `hooks/**`, `.claude/hooks/**`, `.claude/settings.json` and `.claude/settings.local.json`. `auto` adds your own and cannot remove one of these.
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `auto.stopPaths` | `[]` | Globs relative to the repository, with forward slashes, such as `"db/**"`: a lane that changes a file one of them matches does not merge without you. Needs Slipway 0.7.0 or later: an earlier one refuses the key. |
+| `auto.stopPaths` | `[]` | Globs relative to the repository, with forward slashes, such as `"db/**"`: a lane that changes a file one of them matches does not merge without you. Only `**`, `*` and `?` are wildcards; braces are refused. An entry without a wildcard is a file, or a folder with all it holds. Letter case is ignored. Needs Slipway 0.7.0 or later: an earlier one refuses the key. |
 
 ### `areas`
 

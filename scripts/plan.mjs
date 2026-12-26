@@ -9,8 +9,11 @@ export const AUTONOMY_VALUES = ['off', 'to-ready', 'to-merge'];
 export const DEFAULT_SPEND = { step: 3, ship: 3 };
 
 const stripComments = (s) => s.replace(/<!--[\s\S]*?-->/g, '');
+/** The text with its comments blanked, line numbers kept; a `<!--` quoted in a code span opens none. */
+const maskComments = (text) => text.replace(/`[^`\n]*`|<!--[\s\S]*?-->/g, (m) => (m[0] === '`' ? m : m.replace(/[^\r\n]/g, ' ')));
 const HEADER = /^- ([A-Z][A-Za-z ]*):[ \t]*(.*)$/;
 const FIELD = /^- (Done when|Records|Paths|Parts):[ \t]*(.*)$/;
+const BY_HAND = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?[*_]*by hand\b/i;
 
 export const planName = (n) => `D${n}.md`;
 
@@ -30,8 +33,11 @@ export function statusWord(value = '') {
 /** The record files a `Records:` value links, by base name. */
 export const linkedRecords = (value = '') => [...value.matchAll(/\]\(([^)\s]+\.md)\)/g)].map((m) => path.posix.basename(m[1].replaceAll('\\', '/')));
 
-/** A header line's value without comments and backticks, or null when the plan has no such line. */
-export const headerValue = (plan, key) => (key in plan.header ? stripComments(plan.header[key]).replace(/`/g, '').trim() : null);
+/** A header line's value without backticks, or null when the plan has no such line. */
+export const headerValue = (plan, key) => (key in plan.header ? plan.header[key].replace(/`/g, '').trim() : null);
+
+/** The header lines that say how far a lane goes alone, or that stop it: each may stand once. */
+const ONCE = ['Autonomy', 'Needs', 'Spend', 'Release', 'Migrations'];
 
 const NEED = /^D(0|[1-9]\d*)$/;
 const DOLLARS = String.raw`\$(\d+(?:\.\d{1,2})?)`;
@@ -39,28 +45,33 @@ const SPEND = new RegExp(`^${DOLLARS} per step, ${DOLLARS} for the ship$`);
 
 /**
  * How far a plan's lane may go alone (record 0005): { autonomy, needs, spend, problems }, with the record's defaults
- * where a line is absent. A value it cannot read is a problem, { key, message }, and leaves the default in its place,
- * so a caller that acts on the contract stops on any problem first.
+ * where a line is absent. A value it cannot read, or a line that stands twice, is a problem, { key, line, message }
+ * with line 1-based, and leaves the default in its place, so a caller that acts on the contract stops on any problem
+ * first.
  */
 export function contractOf(plan) {
   const contract = { autonomy: 'off', needs: [], spend: { ...DEFAULT_SPEND }, problems: [] };
-  const bad = (key, message) => contract.problems.push({ key, message });
+  const bad = (key, message, line = plan.headerLines[key]) => contract.problems.push({ key, line: line + 1, message });
+  const repeated = plan.repeated.filter((r) => ONCE.includes(r.key));
+  for (const r of repeated) bad(r.key, `a second "- ${r.key}:" line; keep one`, r.line);
+  const read = (key) => (repeated.some((r) => r.key === key) ? null : headerValue(plan, key));
 
-  const autonomy = headerValue(plan, 'Autonomy');
+  const autonomy = read('Autonomy');
   if (AUTONOMY_VALUES.includes(autonomy)) contract.autonomy = autonomy;
   else if (autonomy !== null) bad('Autonomy', `Autonomy must be one of ${AUTONOMY_VALUES.join(', ')}`);
 
-  const needs = headerValue(plan, 'Needs');
+  const needs = read('Needs');
   if (needs !== null && needs !== 'none') {
     const named = needs.split(',').map((s) => NEED.exec(s.trim()));
     if (named.some((m) => !m)) bad('Needs', 'Needs must be none, or deliverables separated by commas, such as D9, D11');
     else {
-      contract.needs = [...new Set(named.map((m) => Number(m[1])))];
-      if (contract.needs.includes(plan.n)) bad('Needs', `D${plan.n} cannot need itself`);
+      const lanes = [...new Set(named.map((m) => Number(m[1])))];
+      if (lanes.includes(plan.n)) bad('Needs', `D${plan.n} cannot need itself`);
+      else contract.needs = lanes;
     }
   }
 
-  const spend = headerValue(plan, 'Spend');
+  const spend = read('Spend');
   if (spend !== null) {
     const [step, ship] = (SPEND.exec(spend) ?? []).slice(1).map(Number);
     if (step > 0 && ship > 0) contract.spend = { step, ship };
@@ -70,19 +81,23 @@ export function contractOf(plan) {
 }
 
 /**
- * Parse a plan. Returns { n, title, header, headerLines, goal, dod, steps, lines }, where each step is
- * { k, title, built, fields, fieldLines, start, end } with start, end and fieldLines as 0-based line indexes (end
- * exclusive).
+ * Parse a plan. Returns { n, title, header, headerLines, repeated, dod, byHand, steps, lines }, where each step is
+ * { k, title, built, fields, fieldLines, start, end } with every line a 0-based index (end exclusive). What a comment
+ * holds is not read; `lines` is the text as it stands. The first header line of a name counts, and `repeated` has the
+ * others, as { key, line }; `byHand` has the lines of the definition of done's items that start with "By hand", in
+ * any list shape, with a checkbox or without.
  */
 export function parsePlan(text) {
-  const lines = text.split(/\r?\n/);
+  const raw = text.split(/\r?\n/);
+  const lines = maskComments(text).split(/\r?\n/);
   const h1 = lines.findIndex((l) => l.startsWith('# '));
   const m = /^# D(\d+)\.\s*(.*)$/.exec(lines[h1] ?? '');
-  const plan = { n: m ? Number(m[1]) : null, title: m ? m[2].trim() : (lines[h1] ?? '').slice(2).trim(), header: {}, headerLines: {}, dod: [], steps: [], lines };
+  const plan = { n: m ? Number(m[1]) : null, title: m ? m[2].trim() : (lines[h1] ?? '').slice(2).trim(), header: {}, headerLines: {}, repeated: [], dod: [], byHand: [], steps: [], lines: raw };
   let i = h1 + 1;
   for (; i < lines.length && !lines[i].startsWith('## '); i++) {
     const hm = HEADER.exec(lines[i]);
-    if (hm && !(hm[1] in plan.header)) {
+    if (hm && hm[1] in plan.header) plan.repeated.push({ key: hm[1], line: i });
+    else if (hm) {
       plan.header[hm[1]] = hm[2].trim();
       plan.headerLines[hm[1]] = i;
     }
@@ -106,6 +121,7 @@ export function parsePlan(text) {
     if (section === 'done when') {
       const c = /^- \[( |x|X)\] (.+)$/.exec(line);
       if (c) plan.dod.push({ done: c[1] !== ' ', text: c[2].trim(), line: i });
+      if (BY_HAND.test(line)) plan.byHand.push(i);
     } else if (section === 'steps') {
       const s = /^### (\d+)\.\s*(.*)$/.exec(line);
       if (s) {

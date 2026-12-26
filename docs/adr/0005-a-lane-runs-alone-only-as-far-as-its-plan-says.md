@@ -8,7 +8,7 @@
 
 The operator wants Slipway to deliver several scoped deliverables one after another and to be told only when a lane needs them (design agreed 2026-12-25). Today nothing in a plan says whether a lane may go on without the operator, how far, or after which other lanes. A runner would have to guess, or Claude would have to judge its own work.
 
-The lanes shipped so far show where that goes wrong: in D3 and D4, the lanes of D1 to D7 that left choices open for the ship, the operator overturned every one.
+The lanes shipped so far show where that goes wrong: in D3 and D4 the operator overturned choices a lane had left open for the ship. Amended 2026-12-26 (D9.1): this said every one was overturned; one of D3's was ratified.
 
 ## Decision
 
@@ -28,7 +28,7 @@ The lanes shipped so far show where that goes wrong: in D3 and D4, the lanes of 
 - **A script decides the reasons to stop, not Claude.** For a `to-merge` lane any of these stops it before the merge:
   - a decision line is open, since a lane never ratifies its own;
   - the plan's `## Done when` has an item only a person can do, which starts with `By hand`;
-  - `- Release: major`, or `- Migrations: yes`;
+  - `- Release: major`, or `- Migrations: yes`. Amended 2026-12-26 (D9.1): any `Migrations:` value but a plain `no` or `none` is read as a yes;
   - a changed file lies outside the paths its plan names, the lane's own documents aside;
   - a changed file is one that proves or limits the lane: the Slipway config and byte budgets, the CI workflows, hooks, and Claude Code's settings;
   - a changed file matches one of the repository's own `auto.stopPaths`.
@@ -52,7 +52,7 @@ The process of [0002](0002-the-process.md) stands as written, its one stop at th
 ## Alternatives
 
 - One setting for the whole repository: declined, since the operator chooses for each lane at scope.
-- Claude judges whether a lane may merge: declined, since its picks on open choices were overturned.
+- Claude judges whether a lane may merge: declined, since the operator has overturned such picks.
 - Letting a repository remove a fixed stop path: declined, since a lane could then change what proves it.
 - A queue file: declined, since it would repeat what the plans say and be a file every lane edits.
 

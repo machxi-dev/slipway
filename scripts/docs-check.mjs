@@ -101,7 +101,7 @@ export function docsCheck(root, config, pluginRoot) {
     if (status !== 'shipped') {
       // A brownfield corpus's shipped plans are history, read as they are (§14).
       const contract = contractOf(plan);
-      for (const p of contract.problems) bad(f, at(p.key), p.message);
+      for (const p of contract.problems) bad(f, p.line, p.message);
       if (contract.autonomy === 'to-merge') {
         for (const s of planStops(plan, config)) bad(f, s.line, `a to-merge plan is bound to stop: ${s.reason}; make it "- Autonomy: to-ready", or change the plan`);
       }
