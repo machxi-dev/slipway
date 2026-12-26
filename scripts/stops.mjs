@@ -89,10 +89,10 @@ function unbrace(glob) {
 }
 
 /**
- * The paths a step's `Paths:` value names, prose aside: what stands in backticks, and outside them each entry and its
- * first word. A note in brackets after an entry names none, and braces name each path they stand for.
+ * What a step's `Paths:` value holds: { quoted, bare }, the entries in backticks and those outside them. A note in
+ * brackets after an entry is left out, and braces name each path they stand for.
  */
-function namedPaths(value = '') {
+function pathEntries(value = '') {
   const text = value.replace(/\s\([^)]*\)/g, '').replace(/\{[^{}]*\}/g, (g) => g.replace(/\s/g, ''));
   // Split at commas and semicolons, those inside braces aside.
   const entries = (s) =>
@@ -100,15 +100,31 @@ function namedPaths(value = '') {
       .map((p) => p.trim())
       .filter(Boolean)
       .flatMap(unbrace);
-  const quoted = [...text.matchAll(/`([^`]+)`/g)].flatMap((m) => entries(m[1]));
-  const bare = entries(text.replace(/`[^`]*`/g, ',')).flatMap((p) => [p, p.split(/\s/)[0]]);
-  return [...new Set([...quoted, ...bare])];
+  return { quoted: [...text.matchAll(/`([^`]+)`/g)].flatMap((m) => entries(m[1])), bare: entries(text.replace(/`[^`]*`/g, ',')) };
 }
 
-/** The globs some steps name, for comparing: an entry with prose after its first word counts by that word alone. */
-function stepGlobs(steps) {
-  const all = [...new Set(steps.flatMap((s) => namedPaths(s.fields.Paths)).map(plain))];
+/**
+ * Every path a step may name, for finding stop paths: prose is read as paths too, since a word too many there only adds
+ * a reason. An entry with prose after its first word counts by that word alone.
+ */
+function stepGlobs(step) {
+  const { quoted, bare } = pathEntries(step.fields.Paths);
+  const all = [...new Set([...quoted, ...bare.flatMap((p) => [p, p.split(/\s/)[0]])].map(plain))];
   return all.filter((g) => !/\s/.test(g) || !all.includes(plain(g.split(/\s/)[0])));
+}
+
+/**
+ * The paths a plan's steps surely name, for clearing a changed file and for sharing: a word of prose read as a folder
+ * would clear every file in it. Where a step has backticks they hold its paths; else each entry is one, or, with prose
+ * after it, its first word when that is written as a path.
+ */
+function claimedGlobs(plan) {
+  const claimed = plan.steps.flatMap((step) => {
+    const { quoted, bare } = pathEntries(step.fields.Paths);
+    if (quoted.length) return quoted;
+    return bare.map((p) => (/\s/.test(p) ? p.split(/\s/)[0] : p)).filter((word, i) => word === bare[i] || /[/\\*]|\.\w/.test(word));
+  });
+  return [...new Set(claimed.filter((p) => !/^none\.?$/i.test(p)).map(plain))];
 }
 
 /** Whether a plan adds migrations. Any answer but a plain no is read as a yes. */
@@ -126,7 +142,7 @@ export function planStops(plan, config) {
   }
   for (const line of plan.byHand) stops.push({ line: line + 1, reason: 'a "By hand" item, which only a person can do' });
   for (const step of plan.steps) {
-    for (const glob of stepGlobs([step])) {
+    for (const glob of stepGlobs(step)) {
       const stop = stopPathOf(config, glob);
       if (stop) stops.push({ line: step.fieldLines.Paths + 1, reason: `step ${step.k}'s path ${glob}${stop === glob ? '' : ` (in ${stop})`}, a stop path` });
     }
@@ -141,7 +157,7 @@ export function planStops(plan, config) {
 export function wideGlobs(plan, config) {
   if (plan.steps.some((s) => s.built)) return [];
   return plan.steps.flatMap((step) =>
-    stepGlobs([step]).flatMap((glob) => {
+    stepGlobs(step).flatMap((glob) => {
       const reached = stopPathOf(config, glob) ? [] : stopPaths(config).filter((stop) => meets(stop, glob));
       return reached.length ? [{ line: step.fieldLines.Paths + 1, warning: `step ${step.k}'s path ${glob} may reach a stop path: ${reached.join(', ')}` }] : [];
     }),
@@ -154,7 +170,7 @@ export function wideGlobs(plan, config) {
  * what `slipway digest` writes. A path is compared with `Paths:` letter for letter, since git's paths are exact.
  */
 export function fileStops(plan, config, files) {
-  const named = plan.steps.flatMap((s) => namedPaths(s.fields.Paths)).flatMap((p) => readings(plain(p)));
+  const named = claimedGlobs(plan).flatMap(readings);
   const plans = plain(config.docs.plans);
   const records = plain(config.docs.records);
   const links = [plan.header.Records, ...plan.steps.map((s) => s.fields.Records)].flatMap((r) => linkedRecords(r));
@@ -169,14 +185,17 @@ export function fileStops(plan, config, files) {
 
 /** The paths two plans both name, as text: the glob, or the two globs that can name one file. */
 export function sharedPaths(a, b) {
-  const theirs = stepGlobs(b.steps);
-  return stepGlobs(a.steps).flatMap((x) => (theirs.includes(x) ? [x] : theirs.filter((y) => meets(x, y)).map((y) => `${x} with ${y}`)));
+  const theirs = claimedGlobs(b);
+  return claimedGlobs(a).flatMap((x) => (theirs.includes(x) ? [x] : theirs.filter((y) => meets(x, y)).map((y) => `${x} with ${y}`)));
 }
 
-/** The lanes a lane needs that have not shipped. `known` is { plans: Map of n → { plan, status }, rows, shipped }. */
+/**
+ * The lanes a lane needs that have not merged. `known` is { plans: Map of n → { plan, status }, rows, shipped }. The
+ * lane's own status says nothing here: its ship commit writes `shipped` before the merge.
+ */
 const openNeeds = (known, n) => {
   const p = known.plans.get(n);
-  return p && p.status !== 'shipped' && !known.shipped.has(n) ? contractOf(p.plan).needs.filter((m) => !known.shipped.has(m)) : [];
+  return p ? contractOf(p.plan).needs.filter((m) => !known.shipped.has(m)) : [];
 };
 
 /** Every lane that must ship before lane n does, through the lanes it needs. */
@@ -224,7 +243,7 @@ export function needStops(known, n) {
       continue;
     }
     const { autonomy } = contractOf(need.plan);
-    if (need.status !== 'shipped' && autonomy !== 'to-merge') warnings.push(`it needs D${m}, which is ${autonomy}; this lane waits until the operator ships that one`);
+    if (autonomy !== 'to-merge') warnings.push(`it needs D${m}, which is ${autonomy}; this lane waits until the operator ships that one`);
   }
   const round = circle(known, n);
   if (round) stops.push(`its needs go in a circle: ${round.map((m) => `D${m}`).join(', ')}`);

@@ -168,8 +168,9 @@ function remotePlan(root, config, lane) {
 /**
  * Every lane there is to see, from the checked-out tree, the default branch and the lane branches on origin (`lanes`):
  * { plans, rows, shipped }, with `plans` a Map of n → { n, plan, status }, `rows` the numbers a ledger row or a roadmap
- * entry names, and `shipped` those SHIPPED.md has, here or on the default branch. A lane's plan is the one its own
- * branch holds, since a copy elsewhere is as old as that branch's cut; lane `mine.n`'s is `mine.plan`.
+ * entry names, and `shipped` those that have merged: SHIPPED.md's on the default branch, since a lane's ship commit
+ * writes its row before the merge; the checked-out one's only where there is no default branch to read. A lane's plan is
+ * the one its own branch holds, since a copy elsewhere is as old as that branch's cut; lane `mine.n`'s is `mine.plan`.
  */
 function knownLanes(root, config, lanes, mine) {
   const dir = plansPath(config);
@@ -181,7 +182,7 @@ function knownLanes(root, config, lanes, mine) {
     ...[readIf(files.readme), ...refs.map((r) => at(r, 'README.md'))].flatMap((text) => readRows(text)),
     ...[readIf(files.roadmap), ...refs.map((r) => at(r, 'ROADMAP.md'))].flatMap(roadmapEntries),
   ].map((r) => r.n));
-  const shipped = new Set([readIf(files.shipped), ...(base ? [at(base, 'SHIPPED.md')] : [])].flatMap((text) => readRows(text, SHIPPED_HEADER)).map((r) => r.n));
+  const shipped = new Set(readRows(base ? at(base, 'SHIPPED.md') : readIf(files.shipped), SHIPPED_HEADER).map((r) => r.n));
   const own = new Map();
   for (const lane of lanes) {
     const p = own.has(lane.n) ? null : remotePlan(root, config, lane);

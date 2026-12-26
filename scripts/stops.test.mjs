@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalize } from './config.mjs';
 import { parsePlan } from './plan.mjs';
-import { FIXED_STOP_PATHS, fileStops, meets, planStops, stopPathOf, stopPaths } from './stops.mjs';
+import { FIXED_STOP_PATHS, fileStops, meets, planStops, sharedPaths, stopPathOf, stopPaths } from './stops.mjs';
 
 const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
 const config = (own) => normalize({ version: 1, tagPrefix: 'x', commands: { check: 'c', 'step-check': 's', gate: 'g' }, ...(own ? { auto: { stopPaths: own } } : {}) });
@@ -90,6 +90,28 @@ test("braces in a step's paths name each path they stand for", () => {
   assert.equal(files('`src/{a,b}/*.mjs`', 'src/c/x.mjs').length, 1);
   assert.equal(files('`src/**`', 'Src/x.mjs').length, 1, "a path outside is compared letter for letter");
   assert.deepEqual(files('`app/{id}/page.tsx`', 'app/{id}/page.tsx'), [], 'braces with no comma are a name');
+});
+
+/** The fixture plan with these paths in both its steps. */
+const pathsPlan = (paths) => parsePlan(PLAN.replace(/^- Paths: .*$/gm, () => `- Paths: ${paths}`));
+
+test("prose in a step's paths clears no changed file", () => {
+  const outside = (paths, ...names) => fileStops(pathsPlan(paths), config(), names).map((s) => s.split(' ')[0]);
+  for (const paths of ['`src/api/**`; web stays as it is', '`src/api/**`, web for it', '`src/api/**` and web', 'src/api/**; web stays as it is', 'src/api/** and web', '`src/api/**` (web)']) {
+    assert.deepEqual(outside(paths, 'src/api/x.mjs', 'web/x.mjs'), ['web/x.mjs'], paths);
+  }
+  assert.deepEqual(outside('src/api/**, web, README.md', 'src/api/x.mjs', 'web/x.mjs', 'README.md'), [], 'a bare word alone is a folder');
+  assert.deepEqual(outside('none', 'none/x.mjs'), ['none/x.mjs']);
+  // For a stop path, prose is still read: a word too many there only adds a reason.
+  assert.equal(planStops(pathsPlan('`src/api/**`, hooks for it'), config()).length, 2);
+});
+
+test("prose in two plans' paths is not a path they share", () => {
+  const shared = (a, b) => sharedPaths(pathsPlan(a), pathsPlan(b));
+  assert.deepEqual(shared('`src/a/**` and `src/b/**`', '`lib/x/**` and `lib/y/**`'), []);
+  assert.deepEqual(shared('src/a/**, tests for it', 'lib/x/**, tests for it'), []);
+  for (const none of ['none', '`none`', 'None.']) assert.deepEqual(shared(none, none), [], none);
+  assert.deepEqual(shared('`src/a/**` and `src/b/**`', 'src/b/x.mjs for it'), ['src/b/** with src/b/x.mjs']);
 });
 
 test('two globs meet when one file can have both names', () => {

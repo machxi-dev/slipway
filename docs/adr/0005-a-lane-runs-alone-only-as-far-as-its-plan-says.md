@@ -31,9 +31,13 @@ The lanes shipped so far show where that goes wrong: in D3 and D4 the operator o
   - `- Release: major`, or `- Migrations: yes`. Amended 2026-12-26 (D9.1): any `Migrations:` value but a plain `no` or `none` is read as a yes;
   - a changed file lies outside the paths its plan names, the lane's own documents aside;
   - a changed file is one that proves or limits the lane: the Slipway config and byte budgets, the CI workflows, hooks, and Claude Code's settings;
-  - a changed file matches one of the repository's own `auto.stopPaths`.
+  - a changed file matches one of the repository's own `auto.stopPaths`;
+  - a lane in `Needs:` that no ledger row, plan or shipped row names, or needs that go in a circle, since neither ever merges. Amended 2026-12-26 (D9.2): this list said nothing of needs;
+  - what the script cannot read: a contract line, a decision line, or the files the lane changes. An `Autonomy:` that cannot be read may have been meant as `to-merge`, so its lane is refused as a `to-merge` one is. Amended 2026-12-26 (D9.2): this list did not say so.
 
   A `to-ready` lane stops before its merge anyway, so there the same reasons are reported.
+- **The check is read on the built lane, before the ship commit.** What the ship commit itself writes, such as the version file, is not judged by it: read after that commit, the check names those files as outside the plan's paths. Amended 2026-12-26 (D9.2): this record did not say when.
+- **A needed lane that is known and has not merged is a matter of order, not a reason to stop.** The runner checks for itself that every lane in `Needs:` has merged, which is when `SHIPPED.md` on the default branch lists it. The stop check only warns of one that waits for the operator, so its exit code 0 does not prove that the needs have merged. Amended 2026-12-26 (D9.2): this record did not say so.
 - **What only a run can show is the runner's to stop on**: a blocked step, a finding of the security reviewer, a failure that survives two fixes, red CI, a spend or plan limit. This record names them; the runner's own record settles how.
 - **A lane bound to stop is refused at scope.** `slipway docs-check` refuses an open plan that is `to-merge` while its own text already holds a reason to stop.
 - **`auto.stopPaths` adds and never removes.** It is a list of globs in `slipway.config.json`. The fixed paths cannot be taken out by it.

@@ -352,6 +352,40 @@ test('lane --stops names a need that is unknown, circular or not to-merge', (t) 
   assert.deepEqual(stops(repo), { code: 1, lines: [`stop: ${at} its needs go in a circle: D4, D10, D4`] });
 });
 
+/** The files of D<n>'s ship commit: its plan marked shipped, and its row in SHIPPED.md. */
+const shipCommit = (repo, n, plan) => ({
+  [`docs/plan/D${n}.md`]: plan.replace('Status: planned', 'Status: shipped 2026-12-26'),
+  'docs/plan/SHIPPED.md': `${read(repo, 'docs/plan/SHIPPED.md').trimEnd()}\n| D${n} | Lane ${n} | 2026-12-26 | |\n`,
+});
+
+test('lane --stops takes a lane as merged by the default branch, not by its ship commit', (t) => {
+  const repo = laneD4(t, '`src/**`', '- Autonomy: to-merge', '- Needs: D5, D99');
+  const at = 'docs/plan/D4.md:8:';
+  const unknown = `stop: ${at} it needs D99, which no ledger row, plan or shipped row names`;
+  const waits = `warning: ${at} it needs D5, which is to-ready; this lane waits until the operator ships that one`;
+  git(repo, 'checkout', '-q', 'main');
+  pushBranch(repo, 'lane/D5', shipCommit(repo, 5, scoped(5, 'a', '- Autonomy: to-ready')));
+  git(repo, 'checkout', '-q', 'lane/D4');
+  assert.deepEqual(stops(repo), { code: 1, lines: [unknown, waits] }, "D5's ship commit is pushed and not merged");
+  // The lane's own ship commit takes none of its reasons away, in its checkout or from elsewhere.
+  const plan = read(repo, 'docs/plan/D4.md');
+  for (const [p, text] of Object.entries(shipCommit(repo, 4, plan))) write(repo, p, text);
+  commit(repo, 'ship D4');
+  assert.deepEqual(stops(repo), { code: 1, lines: [unknown, waits] }, 'after its own ship commit');
+  git(repo, 'checkout', '-q', 'main');
+  assert.deepEqual(stops(repo, 'D4'), { code: 1, lines: [unknown, waits] });
+  // Once D5's row is on the default branch it has merged.
+  for (const [p, text] of Object.entries(shipCommit(repo, 5, scoped(5, 'a', '- Autonomy: to-ready')))) write(repo, p, text);
+  commit(repo, 'merge D5');
+  git(repo, 'push', '-q', 'origin', 'main');
+  assert.deepEqual(stops(repo, 'D4'), { code: 1, lines: [unknown] });
+  // A circle stands after the ship commit too.
+  pushBranch(repo, 'lane/D6', { 'docs/plan/D6.md': scoped(6, 'a', '- Autonomy: to-merge', '- Needs: D4') });
+  git(repo, 'checkout', '-q', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', read(repo, 'docs/plan/D4.md').replace('D5, D99', 'D6'));
+  assert.deepEqual(stops(repo), { code: 1, lines: [`stop: ${at} its needs go in a circle: D4, D6, D4`] });
+});
+
 test('a row is never lost when SHIPPED.md cannot take it', (t) => {
   const repo = ready(t);
   slipway(repo, ['ledger', 'add', 'Refunds']);
