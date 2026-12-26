@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseDecisions, parsePlan, setHeader, stepText, tickStep } from './plan.mjs';
+import { contractOf, parseDecisions,parsePlan, setHeader, stepText, tickStep } from './plan.mjs';
 import { render } from './init.mjs';
 import { PLUGIN_ROOT } from './testing.mjs';
 
@@ -36,11 +36,41 @@ test('a step is ticked and a header line set in place', () => {
 });
 
 test('the plan template parses once rendered', () => {
-  const p = parsePlan(render(readFileSync(`${PLUGIN_ROOT}/templates/plan.md`, 'utf8'), { n: 7, title: 'X', records: 'none', ci: 'on', branch: 'lane/D7', goal: 'G', 'first step': 'S' }));
+  const p = parsePlan(render(readFileSync(`${PLUGIN_ROOT}/templates/plan.md`, 'utf8'), { n: 7, title: 'X', records: 'none', ci: 'on', autonomy: 'to-ready', needs: 'D5, D6', branch: 'lane/D7', goal: 'G', 'first step': 'S' }));
   assert.equal(p.n, 7);
-  assert.deepEqual(Object.keys(p.header), ['Status', 'Records', 'CI', 'Branch']);
+  assert.deepEqual(Object.keys(p.header), ['Status', 'Records', 'CI', 'Autonomy', 'Needs', 'Branch']);
+  assert.deepEqual(contractOf(p), { autonomy: 'to-ready', needs: [5, 6], spend: { step: 3, ship: 3 }, problems: [] });
   assert.equal(p.steps.length, 1);
   assert.equal(p.steps[0].built, false);
+});
+
+const contract = (...lines) => contractOf(parsePlan(PLAN.replace('- CI: at-ship\n', `- CI: at-ship\n${lines.map((l) => `${l}\n`).join('')}`)));
+
+test("a plan without the contract's lines is off and needs nothing", () => {
+  assert.deepEqual(contractOf(parsePlan(PLAN)), { autonomy: 'off', needs: [], spend: { step: 3, ship: 3 }, problems: [] });
+});
+
+test('Autonomy, Needs and Spend are read from the header (record 0005)', () => {
+  assert.deepEqual(contract('- Autonomy: to-merge <!-- asked -->', '- Needs: D9, D11,D9', '- Spend: $5 per step, $2.50 for the ship'), {
+    autonomy: 'to-merge',
+    needs: [9, 11],
+    spend: { step: 5, ship: 2.5 },
+    problems: [],
+  });
+  assert.deepEqual(contract('- Autonomy: `to-ready`', '- Needs: none').problems, []);
+});
+
+test('a contract value that cannot be read is a problem and leaves the default', () => {
+  const keys = (...lines) => {
+    const c = contract(...lines);
+    assert.equal(c.autonomy, 'off');
+    assert.deepEqual(c.spend, { step: 3, ship: 3 });
+    return c.problems.map((p) => p.key);
+  };
+  for (const v of ['', 'on', 'To-merge', 'to-merge when green', 'off | to-merge']) assert.deepEqual(keys(`- Autonomy: ${v}`), ['Autonomy'], v);
+  for (const v of ['', '9', 'D9 D11', 'D9,', 'D09', 'none, D9', 'D4', 'D9, D4']) assert.deepEqual(keys(`- Needs: ${v}`), ['Needs'], v);
+  for (const v of ['', '$5', '5 per step, 5 for the ship', '$0 per step, $3 for the ship', '$3 per step, $-1 for the ship']) assert.deepEqual(keys(`- Spend: ${v}`), ['Spend'], v);
+  assert.deepEqual(contract('- Needs: D4').problems, [{ key: 'Needs', message: 'D4 cannot need itself' }]);
 });
 
 test('decisions lines are read by shape; marks close them; anything else is malformed (§4.3)', () => {

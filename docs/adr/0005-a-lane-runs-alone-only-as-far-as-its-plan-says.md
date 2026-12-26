@@ -1,6 +1,6 @@
 # 0005. A lane runs alone only as far as its plan says
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-26
 - Supersedes: none
 

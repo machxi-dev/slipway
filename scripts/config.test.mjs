@@ -123,6 +123,21 @@ test('release.title defaults to the tag and fills {version} and {tag}', () => {
   }
 });
 
+test('auto.stopPaths is a list of globs, empty by default', () => {
+  const withAuto = (auto) => ({ ...minimal(), auto });
+  assert.deepEqual(normalize(minimal()).auto, { stopPaths: [] });
+  assert.deepEqual(normalize(withAuto({})).auto, { stopPaths: [] });
+  assert.deepEqual(normalize(withAuto({ stopPaths: ['db/**', '**/*.sql', '.env.example'] })).auto, { stopPaths: ['db/**', '**/*.sql', '.env.example'] });
+  assert.deepEqual(problemsOf(withAuto(['db/**'])), ['auto: must be an object']);
+  assert.deepEqual(problemsOf(withAuto({ stopPaths: 'db/**' })), ['auto.stopPaths: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withAuto({ stopPaths: ['db/**', ''] })), ['auto.stopPaths: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withAuto({ merge: true })), ['auto.merge: unknown key']);
+  // A glob no repository path can match would be a stop that never holds.
+  for (const glob of ['/db/**', './db/**', '../db/**', '!db/**', 'C:/db/**', 'db\\**', 'db/']) {
+    assert.deepEqual(problemsOf(withAuto({ stopPaths: [glob] })), [`auto.stopPaths: "${glob}" is not a glob relative to the repository, such as "db/**"`]);
+  }
+});
+
 test('a missing file says to run init; broken JSON names the file', (t) => {
   const repo = tempRepo(t);
   assert.throws(() => loadConfig(repo), { code: 'ENOENT', message: /run \/slipway:init/ });

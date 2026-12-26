@@ -2,6 +2,13 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## Unreleased
+
+### Added
+
+- A plan's header says how far its lane may go without the operator, `- Autonomy: off | to-ready | to-merge`, which lanes must have merged first, `- Needs: none | D9, D11`, and, where the default of $3 per step and $3 for the ship was changed, `- Spend:`. A plan without the lines is `off` and needs nothing. `slipway docs-check` refuses a value it does not know, a lane that needs itself, and a `to-merge` plan that is bound to stop: a major release, migrations, a `By hand` item, or a step's path that is a stop path. Nothing runs a lane alone yet (record 0005, §4.2, §14).
+- `auto.stopPaths` in `slipway.config.json`: globs a repository adds to the fixed stop paths, which are the Slipway config and budgets, the CI workflows and actions, hooks and Claude Code's settings. A config that sets it needs this version: 0.6 refuses the key as unknown (§4.2).
+
 ## 0.6.0 — 2026-12-25
 
 ### Added

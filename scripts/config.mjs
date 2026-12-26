@@ -56,7 +56,7 @@ export function normalize(raw, file = CONFIG_FILE) {
   };
 
   if (!isObject(raw)) throw new ConfigError(file, ['the file must hold one JSON object']);
-  known(raw, '', ['$schema', 'version', 'defaultBranch', 'forge', 'tagPrefix', 'docs', 'lane', 'commands', 'locks', 'ci', 'release', 'merge', 'areas']);
+  known(raw, '', ['$schema', 'version', 'defaultBranch', 'forge', 'tagPrefix', 'docs', 'lane', 'commands', 'locks', 'ci', 'release', 'merge', 'auto', 'areas']);
 
   if (raw.version !== 1) bad('version', 'must be 1');
   const defaultBranch = str(raw.defaultBranch, 'defaultBranch', 'main');
@@ -147,6 +147,18 @@ export function normalize(raw, file = CONFIG_FILE) {
 
   const merge = oneOf(raw.merge, 'merge', MERGES, 'merge-commit');
 
+  const autoIn = section(raw.auto, 'auto');
+  known(autoIn, 'auto', ['stopPaths']);
+  const auto = { stopPaths: strings(autoIn.stopPaths, 'auto.stopPaths', []) };
+  if (Array.isArray(auto.stopPaths)) {
+    for (const glob of auto.stopPaths) {
+      // Such a glob matches no file, so the stop it was written for would never hold.
+      if (isString(glob) && (/^(?:\/|\.\.?\/|!|[A-Za-z]:)|\/$/.test(glob) || glob.includes('\\'))) {
+        bad('auto.stopPaths', `"${glob}" is not a glob relative to the repository, such as "db/**"`);
+      }
+    }
+  }
+
   const areas = {};
   for (const [slug, area] of Object.entries(section(raw.areas, 'areas'))) {
     const where = `areas.${slug}`;
@@ -177,6 +189,7 @@ export function normalize(raw, file = CONFIG_FILE) {
     ci,
     release,
     merge,
+    auto,
     areas,
   };
 }

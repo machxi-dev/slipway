@@ -6,9 +6,10 @@ import { digest, parseRules, wordCount } from './digest.mjs';
 import { isGlob, matches } from './glob.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, hasTable, readRows } from './ledger.mjs';
 import { generatedLedger } from './lane.mjs';
-import { CI_VALUES, RELEASE_PARTS, listPlans, parseDecisions, statusWord } from './plan.mjs';
+import { CI_VALUES, RELEASE_PARTS, contractOf, listPlans, parseDecisions, statusWord } from './plan.mjs';
 import { BUDGET_FILE } from './init.mjs';
 import { listRecords } from './records.mjs';
+import { planStops } from './stops.mjs';
 
 const CLOSE_OUT = /\b(close[- ]?out|wrap[- ]?up|finali[sz]e|tidy[- ]?up|clean[- ]?up)\b/i;
 const posix = (p) => p.split(path.sep).join('/');
@@ -99,6 +100,11 @@ export function docsCheck(root, config, pluginRoot) {
     }
     if (status !== 'shipped') {
       // A brownfield corpus's shipped plans are history, read as they are (§14).
+      const contract = contractOf(plan);
+      for (const p of contract.problems) bad(f, at(p.key), p.message);
+      if (contract.autonomy === 'to-merge') {
+        for (const s of planStops(plan, config)) bad(f, s.line, `a to-merge plan is bound to stop: ${s.reason}; make it "- Autonomy: to-ready", or change the plan`);
+      }
       if (!plan.steps.length && status === 'in progress') bad(f, 0, 'an in-progress plan needs at least one step under "## Steps"');
       const dod = plan.dod.map((d) => d.text.toLowerCase());
       for (const s of plan.steps) {

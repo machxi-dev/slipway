@@ -4,6 +4,9 @@ import path from 'node:path';
 
 export const CI_VALUES = ['on', 'at-ship', 'off'];
 export const RELEASE_PARTS = ['patch', 'minor', 'major'];
+export const AUTONOMY_VALUES = ['off', 'to-ready', 'to-merge'];
+/** US dollars at list prices, where a plan has no `- Spend:` line (record 0005). */
+export const DEFAULT_SPEND = { step: 3, ship: 3 };
 
 const stripComments = (s) => s.replace(/<!--[\s\S]*?-->/g, '');
 const HEADER = /^- ([A-Z][A-Za-z ]*):[ \t]*(.*)$/;
@@ -27,9 +30,49 @@ export function statusWord(value = '') {
 /** The record files a `Records:` value links, by base name. */
 export const linkedRecords = (value = '') => [...value.matchAll(/\]\(([^)\s]+\.md)\)/g)].map((m) => path.posix.basename(m[1].replaceAll('\\', '/')));
 
+/** A header line's value without comments and backticks, or null when the plan has no such line. */
+export const headerValue = (plan, key) => (key in plan.header ? stripComments(plan.header[key]).replace(/`/g, '').trim() : null);
+
+const NEED = /^D(0|[1-9]\d*)$/;
+const DOLLARS = String.raw`\$(\d+(?:\.\d{1,2})?)`;
+const SPEND = new RegExp(`^${DOLLARS} per step, ${DOLLARS} for the ship$`);
+
+/**
+ * How far a plan's lane may go alone (record 0005): { autonomy, needs, spend, problems }, with the record's defaults
+ * where a line is absent. A value it cannot read is a problem, { key, message }, and leaves the default in its place,
+ * so a caller that acts on the contract stops on any problem first.
+ */
+export function contractOf(plan) {
+  const contract = { autonomy: 'off', needs: [], spend: { ...DEFAULT_SPEND }, problems: [] };
+  const bad = (key, message) => contract.problems.push({ key, message });
+
+  const autonomy = headerValue(plan, 'Autonomy');
+  if (AUTONOMY_VALUES.includes(autonomy)) contract.autonomy = autonomy;
+  else if (autonomy !== null) bad('Autonomy', `Autonomy must be one of ${AUTONOMY_VALUES.join(', ')}`);
+
+  const needs = headerValue(plan, 'Needs');
+  if (needs !== null && needs !== 'none') {
+    const named = needs.split(',').map((s) => NEED.exec(s.trim()));
+    if (named.some((m) => !m)) bad('Needs', 'Needs must be none, or deliverables separated by commas, such as D9, D11');
+    else {
+      contract.needs = [...new Set(named.map((m) => Number(m[1])))];
+      if (contract.needs.includes(plan.n)) bad('Needs', `D${plan.n} cannot need itself`);
+    }
+  }
+
+  const spend = headerValue(plan, 'Spend');
+  if (spend !== null) {
+    const [step, ship] = (SPEND.exec(spend) ?? []).slice(1).map(Number);
+    if (step > 0 && ship > 0) contract.spend = { step, ship };
+    else bad('Spend', 'Spend must read "$<amount> per step, $<amount> for the ship", each above zero');
+  }
+  return contract;
+}
+
 /**
  * Parse a plan. Returns { n, title, header, headerLines, goal, dod, steps, lines }, where each step is
- * { k, title, built, fields, start, end } with start and end as 0-based line indexes (end exclusive).
+ * { k, title, built, fields, fieldLines, start, end } with start, end and fieldLines as 0-based line indexes (end
+ * exclusive).
  */
 export function parsePlan(text) {
   const lines = text.split(/\r?\n/);
@@ -67,7 +110,7 @@ export function parsePlan(text) {
       const s = /^### (\d+)\.\s*(.*)$/.exec(line);
       if (s) {
         closeStep(i);
-        step = { k: Number(s[1]), title: s[2].trim(), built: null, builtLine: null, fields: {}, start: i };
+        step = { k: Number(s[1]), title: s[2].trim(), built: null, builtLine: null, fields: {}, fieldLines: {}, start: i };
         continue;
       }
       if (!step) continue;
@@ -77,7 +120,10 @@ export function parsePlan(text) {
         step.builtLine = i;
       }
       const f = FIELD.exec(line);
-      if (f) step.fields[f[1]] = stripComments(f[2]).trim();
+      if (f) {
+        step.fields[f[1]] = stripComments(f[2]).trim();
+        step.fieldLines[f[1]] = i;
+      }
     }
   }
   closeStep(lines.length);

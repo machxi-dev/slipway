@@ -86,6 +86,57 @@ test('plans out of shape are refused, naming file and line', (t) => {
   ]);
 });
 
+const withHeader = (...lines) => PLAN.replace('- CI: at-ship\n', `- CI: at-ship\n${lines.map((l) => `${l}\n`).join('')}`);
+
+test('docs-check refuses an Autonomy, Needs or Spend value it does not know', (t) => {
+  const repo = ready(t);
+  lane(repo);
+  write(repo, 'docs/plan/D4.md', withHeader('- Autonomy: to-main', '- Needs: D3 and D2', '- Spend: a lot'));
+  assert.deepEqual(check(repo).problems, [
+    'docs/plan/D4.md:6: Autonomy must be one of off, to-ready, to-merge',
+    'docs/plan/D4.md:7: Needs must be none, or deliverables separated by commas, such as D9, D11',
+    'docs/plan/D4.md:8: Spend must read "$<amount> per step, $<amount> for the ship", each above zero',
+  ]);
+  write(repo, 'docs/plan/D4.md', withHeader('- Needs: D3, D4'));
+  assert.deepEqual(check(repo).problems, ['docs/plan/D4.md:6: D4 cannot need itself']);
+  write(repo, 'docs/plan/D4.md', withHeader('- Autonomy: to-merge', '- Needs: D3, D2', '- Spend: $5 per step, $4 for the ship'));
+  assert.equal(check(repo).code, 0, check(repo).problems.join('\n'));
+});
+
+/** D4 with every reason to stop its text can show, under one Autonomy value. */
+const bound = (autonomy) =>
+  withHeader(`- Autonomy: ${autonomy}`, '- Release: major', '- Migrations: yes')
+    .replace('is green.\n', 'is green.\n- [ ] By hand: a refund in the browser.\n')
+    .replace('- Paths: src/api/**, web/refunds/**', '- Paths: `slipway.config.json`, `db/schema.sql`, `.github/**`');
+const released = { release: { versionFile: 'package.json' }, auto: { stopPaths: ['db/**'] } };
+
+test('docs-check refuses a to-merge plan that is bound to stop', (t) => {
+  const repo = ready(t, released);
+  lane(repo);
+  write(repo, 'docs/plan/D4.md', bound('to-merge'));
+  const refused = (line, reason) => `docs/plan/D4.md:${line}: a to-merge plan is bound to stop: ${reason}; make it "- Autonomy: to-ready", or change the plan`;
+  assert.deepEqual(check(repo).problems, [
+    refused(7, 'a major release'),
+    refused(8, 'migrations'),
+    refused(16, 'a "By hand" item, which only a person can do'),
+    refused(31, "step 2's path slipway.config.json, a stop path"),
+    refused(31, "step 2's path db/schema.sql (in db/**), a stop path"),
+  ]);
+  for (const autonomy of ['to-ready', 'off']) {
+    write(repo, 'docs/plan/D4.md', bound(autonomy));
+    assert.equal(check(repo).code, 0, check(repo).problems.join('\n'));
+  }
+});
+
+test("docs-check leaves a shipped plan's contract alone", (t) => {
+  const repo = ready(t, released);
+  lane(repo);
+  write(repo, 'docs/plan/D4.md', bound('to-merge').replace('- Migrations: yes\n', '- Migrations: yes\n- Needs: the queue\n- Spend: a lot\n'));
+  assert.equal(check(repo).code, 1);
+  assert.equal(slipway(repo, ['ledger', 'ship', 'D4']).code, 0);
+  assert.equal(check(repo).code, 0, check(repo).problems.join('\n'));
+});
+
 test('a shipped plan with an open decisions line is refused; a line in no known shape always is (§4.3)', (t) => {
   const repo = ready(t);
   lane(repo);

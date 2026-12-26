@@ -116,7 +116,7 @@ The plugin's scripts have **no dependencies**: Node's standard library only. A g
 ### 4.1 Six commands
 
 - **`/slipway:plan`** — turn a goal, a review or a finding into ledger rows. A conversation: what the deliverable is in one line, which track, what it needs, which records it will likely write or touch. Writes `planned` rows and nothing else; no plan file, no record numbers. It commits them on the lane branch of the first row it adds, which that row's scope takes up, and they reach the default branch with that lane. Also offered when `/slipway:ship` finds fewer than two `planned` rows.
-- **`/slipway:scope [D<n>]`** — read the row and the code; list the decisions; ask the operator's in one batch, the lane's `CI:` value among them (§4.6); cut the lane branch from the default branch; write the one-page plan, its decisions file and the `proposed` records, and commit and push them on that branch; on the operator's yes open the lane — move the row to `in progress` on the same branch, open the draft pull request through the forge adapter, make the lane's worktree, run `lane.setup` and move this session into the worktree with `EnterWorktree`, so `/slipway:build` is the next move in the same session (§4.2). A bare call scopes the first `planned` row.
+- **`/slipway:scope [D<n>]`** — read the row and the code; list the decisions; ask the operator's in one batch, the lane's `CI:` value among them (§4.6); cut the lane branch from the default branch; write the one-page plan, its decisions file and the `proposed` records, and commit and push them on that branch; on the operator's yes open the lane — move the row to `in progress` on the same branch, open the draft pull request through the forge adapter, make the lane's worktree, run `lane.setup` and move this session into the worktree with `EnterWorktree`, so `/slipway:build` is the next move in the same session (§4.2). A bare call scopes the first `planned` row. The plan's header also has `- Autonomy:` and `- Needs:`, how far the lane may go without the operator and which lanes it needs first (§4.2).
 - **`/slipway:build [D<n> | D<n>.<step>] [--one]`** — the lane is read from the current branch (`lane/D45` → D45); the argument is needed only elsewhere, where it names the lane whose worktree the session enters. Default: build every unchecked step, each in a `step-builder` agent of its own, until none remains or one is blocked. `--one` or `D<n>.<step>`: one step. §4.4.
 - **`/slipway:ship [D<n>]`** — close the lane. §4.5.
 - **`/slipway:adr`** — write or supersede a record, and accept a `proposed` one at a step's head. How a record is written is a file beside the skill, `skills/adr/writing-a-record.md`, which the skill, `/slipway:scope` and the `adr-author` agent each read through `${CLAUDE_PLUGIN_ROOT}`: Claude cannot load a skill that sets `disable-model-invocation`, so no skill or agent sends it to one.
@@ -136,6 +136,20 @@ Keep:
 - One rule: a record may be amended in place only while a plan that names it in its `Records:` line is `in progress`; otherwise it changes by supersession. The ledger's `in progress` rows **are** the list of open lanes.
 
 **One session through the worktree.** A session can go from `/slipway:plan` to `/slipway:ship` without being closed. `scope` calls `EnterWorktree` with the path `slipway worktree D<n>` printed; the worktree is outside `.claude/worktrees/`, so Claude Code asks the operator once, whatever the permission rules say. `build` and `ship` take the session to be in the lane's checkout when `slipway lane` prints the branch as `(checked out)`, and otherwise enter the worktree at `lane.worktree`'s path themselves. No skill or agent tells Claude to `cd` there: an agent starts where the session is, so it is in the worktree once the session is. `ship` leaves with `ExitWorktree`, keeping the worktree, before `slipway worktree remove D<n>`, because Claude Code does not remove a worktree it entered by path, and from inside one it accepts only targets under `.claude/worktrees/`, so a session leaves one lane before it enters another, and `plan` and `scope` leave one before they switch branches. The two tools can be deferred, so a skill looks for them with ToolSearch before it calls them missing. Where a session has none (`claude -p`, the Agent SDK, a cloud session, or `permissions.blockWritesOutsideWorkingDirectories`) or the operator refuses, it starts in the lane's checkout instead and has nothing to leave.
+
+**How far a lane goes alone.** The plan's header says it, from the operator's answers at scope ([0005](adr/0005-a-lane-runs-alone-only-as-far-as-its-plan-says.md)):
+
+```
+- Autonomy: off | to-ready | to-merge
+- Needs: none | D9, D11
+- Spend: $3 per step, $3 for the ship
+```
+
+- `Autonomy:` is `off` where there is no line: the operator starts every command. `to-ready` is a lane built, reviewed and proved alone that then waits for `/slipway:ship`; `to-merge` one that also ships, unless a reason to stop holds. Nothing runs a lane alone yet, so until a runner exists the operator still types each command, whatever the line says.
+- `Needs:` names the lanes that must have merged first, separated by commas; no line is none, and a lane cannot need itself.
+- `Spend:`, in US dollars at list prices, is written only where the operator changed the default, three per step and three for the ship.
+
+A script decides the reasons to stop, not Claude. A plan's own text can show four of them: `- Release: major`, `- Migrations: yes`, a `## Done when` item that starts with `By hand`, ticked or not, and a path in a step's `Paths:` that is a stop path. The stop paths are what proves or limits a lane: `slipway.config.json`, `slipway.budget.json`, `.github/workflows/**`, `.github/actions/**`, `hooks/**`, `.claude/hooks/**`, `.claude/settings.json` and `.claude/settings.local.json`. A repository adds its own as globs in the config's `auto.stopPaths`, a list, empty by default, and can take none of the fixed ones out. `docs-check` refuses a `to-merge` plan that shows one of the four, while the operator is still there to choose `to-ready` or change the plan (§14). A glob counts when a stop path holds all of it, as `hooks/*.json` does; a wider one that only might reach a stop path, as `.github/**`, is not refused.
 
 Not carried over from the method's first home:
 
@@ -159,6 +173,7 @@ Quality control under the split:
 - The reviewer reads the step's plan section and the decisions file.
 - `docs-check` refuses a `shipped` plan while its decisions file holds an open line.
 - `/slipway:ship`'s one stop reads the decisions file, not the narrative, so the batch is short and every line in it needs an answer.
+- An open line is a reason for a `to-merge` lane to stop before its merge, since a lane never marks its own (§4.2). `docs-check` does not refuse it while the lane is open: steps write such lines as they go.
 - The pull request's comments and the decisions file together are the lane's record.
 
 ### 4.4 `/slipway:build` on Claude Code's own primitives
@@ -497,6 +512,7 @@ Reading the method's first home for v0.1 turned up cases its scripts and tests g
 - A ledger without its tag line, a row whose plan link does not resolve, a plan without the header lines `scope` writes: refused.
 - A ledger table that differs from what the plans' headers and the roadmap's planned entries generate: refused as stale. A row with no source: refused, never dropped by the generator.
 - A step titled as a close-out, or one whose done-when is the definition of done: refused in plans that are not `shipped`, so a brownfield corpus's history is read as it is.
+- An `Autonomy:`, `Needs:` or `Spend:` value in no known shape, a lane that needs itself, and a `to-merge` plan whose text already shows a reason to stop (§4.2): refused in plans that are not `shipped`, the line named, and for the last the way out, `to-ready` or a changed plan. A plan without the lines is `off` and needs nothing.
 - Decisions-file lines are read by shape: `Provisional (D<n>.<step>):` and `Owed (D<n>.<step>):` open, closed by `Ratified YYYY-MM-DD`, `Overturned YYYY-MM-DD, …` `Paid D<m>.<step>` or `Carried YYYY-MM-DD to D<m>`. A `shipped` plan with an open line is refused naming the file and line; a line in no known shape is refused rather than read as closed.
 - Relative links: the first home checked every relative link in every Markdown file, with care for code fences, angle-bracket targets and percent escapes. Declined beyond the links `docs-check` already parses (ledger rows, `Records:` lines, digest citations, `Proved by:` paths); a general link checker is the repository's own.
 - Files are listed with `git ls-files`, so a lane worktree inside the repository, or anything untracked or ignored, is never walked.
