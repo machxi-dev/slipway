@@ -2,6 +2,22 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## 0.7.0 — 2026-12-26
+
+### Added
+
+- A plan's header says how far its lane may go without the operator, `- Autonomy: off | to-ready | to-merge`, which lanes must have merged first, `- Needs: none | D9, D11`, and, where the default of $8 per step and $3 for the ship was changed, `- Spend:`. A plan without the lines is `off` and needs nothing. `slipway docs-check` refuses a value it does not know, one of the lines standing twice, a lane that needs itself, and a `to-merge` plan that is bound to stop: a major release, a `Migrations:` line that does not say `no`, a `By hand` item, or a step's path that is a stop path. Nothing runs a lane alone yet (record 0005, §4.2, §14).
+- `auto.stopPaths` in `slipway.config.json`: globs a repository adds to the fixed stop paths, which are the Slipway config and budgets, the CI workflows and actions, hooks and Claude Code's settings. A config that sets it needs this version: 0.6 refuses the key as unknown (§4.2).
+- `slipway lane D<n> --stops` names each reason a lane must stop before its merge: what its plan's text shows, an open decision line, a changed file on a stop path or that no step's `Paths:` names, and a lane in `Needs:` that nothing names or that needs this one back. It exits 1 when the lane is `to-merge`, or its `Autonomy:` cannot be read, and it has a reason; what cannot be read is one. It is read before the ship commit, and 0 does not prove that the needed lanes have merged. It warns of a needed lane that waits for the operator and, before anything is built, of a glob that may reach a stop path (§4.2).
+
+- `/slipway:scope D10 D11` scopes several deliverables in one sitting: it asks the decisions of all of them in one message, cuts every lane's branch before it writes a plan, and leaves the lanes closed as a queue, which nothing works through alone yet; `/slipway:scope D<n>` opens one. A session that was given one branch scopes one deliverable (§4.2).
+
+### Changed
+
+- `/slipway:scope` asks two more questions for each lane, `Autonomy:`, recommending `to-ready`, and `Needs:`, and states the spend limit. It runs `slipway lane D<n> --stops` on each plan and puts every reason to the operator, with its way out, before it commits (§4.2).
+- `/slipway:scope` cuts the branch of a later row of a plan batch from the commit that planned it, not from the tip of the first row's branch, which may hold that lane's plan, and gives a new record a number that no lane branch on the remote holds (§4.2).
+- `slipway lane D<n> --overlap` also compares with lanes that are scoped and not yet open, and by path: it names the globs two plans share. A pair where one needs the other is not reported. A `Migrations:` value other than a plain `no` or `none` counts as adding migrations, where only `yes` did (§4.2).
+
 ## 0.6.0 — 2026-12-25
 
 ### Added

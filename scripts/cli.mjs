@@ -6,7 +6,7 @@ import { repoRoot } from './git.mjs';
 import { runCommand } from './run.mjs';
 import { init, parseInitArgs } from './init.mjs';
 import { acceptRecord, newRecord } from './records.mjs';
-import { addRow, findLane, generateLedger, nextDeliverable, overlapWarnings, parseLaneArg, setStatus, shipRow, stepBrief } from './lane.mjs';
+import { addRow, findLane, generateLedger, laneStops, nextDeliverable, overlapWarnings, parseLaneArg, setStatus, shipRow, stepBrief } from './lane.mjs';
 import { digest } from './digest.mjs';
 import { docsCheck } from './docs-check.mjs';
 import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
@@ -29,10 +29,13 @@ const USAGE = `usage: slipway <verb> [args]
   adr new <title> [--supersedes <n>[,<n>...]]
                          write the next record from the template, proposed, and add it to the index
   adr accept <n>         mark a proposed record accepted and the records it supersedes superseded by it
-  lane [D<n>] [--step <k>|next] [--overlap]
+  lane [D<n>] [--step <k>|next] [--overlap] [--stops]
                          the lane of this branch (or D<n>): its plan, decisions, worktree and next step;
                          --step prints the plan header and that step's section, with its conventions skills;
-                         --overlap warns of open lanes naming the same records
+                         --overlap warns of open and scoped lanes naming the same records or paths, unless one
+                         needs the other;
+                         --stops prints each reason the lane must stop before its merge, and exits 1 when it
+                         is to-merge and has one
   ledger next | add <title> [--scope <line>] | set D<n> "planned"|"in progress" | ship D<n> [--pr <url>]
                          the ledger's rows: the next number, a planned row, a status, a shipped row
   ledger generate [--check]
@@ -153,13 +156,23 @@ const verbs = {
   },
   async lane(args, { cwd, out, err }) {
     const { root, config } = setup(cwd);
-    const { opts, rest } = options(args, { values: ['step'], flags: ['overlap'] });
+    const { opts, rest } = options(args, { values: ['step'], flags: ['overlap', 'stops'] });
+    // A caller reads --stops's exit code, so another option must not answer in its place.
+    if (opts.stops && (opts.overlap || opts.step !== undefined)) throw new UsageError('--stops goes with neither --overlap nor --step');
     const lane = findLane(root, config, rest[0]);
     if (opts.overlap) {
       for (const w of overlapWarnings(root, config, lane.n)) out(`warning: ${w}`);
       return 0;
     }
-    if (!lane.plan) throw new UsageError(`D${lane.n} has no plan at ${lane.planFile}; /slipway:scope writes it`);
+    const noPlan = () => new UsageError(`D${lane.n} has no plan at ${lane.planFile}; /slipway:scope writes it`);
+    if (opts.stops) {
+      const found = laneStops(root, config, lane);
+      if (!found) throw noPlan();
+      for (const s of found.stops) out(`stop: ${s}`);
+      for (const w of found.warnings) out(`warning: ${w}`);
+      return found.refused ? 1 : 0;
+    }
+    if (!lane.plan) throw noPlan();
     const next = lane.plan.steps.find((s) => !s.built);
     const want = opts.step ?? (lane.k !== null ? String(lane.k) : undefined);
     if (want !== undefined) {

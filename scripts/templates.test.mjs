@@ -50,9 +50,9 @@ test('a record has the status and date lines and the §11 sections, Rules last (
   assert.deepEqual(headings(r), ['Context', 'Decision', 'Consequences', 'Alternatives', 'Rules']);
 });
 
-test('a plan header carries Status, Records and CI; done-whens and steps are checkboxes (§4.1, §4.6)', () => {
+test('a plan header carries Status, Records, CI, Autonomy and Needs; done-whens and steps are checkboxes (§4.1, §4.6)', () => {
   const p = template('plan.md');
-  for (const line of ['- Status: planned', '- Records: {{records}}', '- CI: {{ci}}']) assert.ok(p.includes(`\n${line}\n`), line);
+  for (const line of ['- Status: planned', '- Records: {{records}}', '- CI: {{ci}}', '- Autonomy: {{autonomy}}', '- Needs: {{needs}}']) assert.ok(p.includes(`\n${line}\n`), line);
   assert.ok(p.includes('\n- Branch: `{{branch}}`\n'));
   assert.deepEqual(headings(p), ['Constraints', 'Done when', 'Steps', 'Asked at scope']);
   assert.match(p, /^- Done when: /m);

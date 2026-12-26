@@ -20,13 +20,15 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | Command | What it does |
 | --- | --- |
 | `/slipway:plan` | Turn a goal or a finding into rows in the ledger. |
-| `/slipway:scope` | Write a deliverable's one-page plan and records, ask your decisions in one batch, and open its branch. |
+| `/slipway:scope` | Ask your decisions in one batch, write a deliverable's one-page plan and records on its own branch, and open it. Given several deliverables, plan them all in one sitting and leave them closed as a queue. |
 | `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
 | `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |
 | `/slipway:init` | Make a repository ready for Slipway. |
 
 One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
+
+Each plan says how far its deliverable may go without you, on its `- Autonomy:` line: `off`, `to-ready` (built and reviewed, then it waits for your `/slipway:ship`) or `to-merge`. `slipway lane D<n> --stops` lists what must stop it before the merge, such as an open decision or a changed CI workflow. Nothing works through the queue on its own yet.
 
 ## Requirements
 
