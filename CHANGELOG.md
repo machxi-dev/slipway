@@ -15,6 +15,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Changed
 
 - `/slipway:scope` asks two more questions for each lane, `Autonomy:`, recommending `to-ready`, and `Needs:`, and states the spend limit. It runs `slipway lane D<n> --stops` on each plan and puts every reason to the operator, with its way out, before it commits (§4.2).
+- `/slipway:scope` cuts the branch of a later row of a plan batch from the commit that planned it, not from the tip of the first row's branch, which may hold that lane's plan, and gives a new record a number that no lane branch on the remote holds (§4.2).
 - `slipway lane D<n> --overlap` also compares with lanes that are scoped and not yet open, and by path: it names the globs two plans share. A pair where one needs the other is not reported. A `Migrations:` value other than a plain `no` or `none` counts as adding migrations, where only `yes` did (§4.2).
 
 ## 0.6.0 — 2026-12-25

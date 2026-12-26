@@ -48,7 +48,7 @@ The process of [0002](0002-the-process.md) stands as written, its one stop at th
 ## Consequences
 
 - Several deliverables can be scoped in one sitting, and what depends on what is written down, before a runner exists.
-- Scope asks one more question for each lane.
+- Scope asks two more questions for each lane, `Autonomy:` and `Needs:`. Amended 2026-12-26 (D9.3): this said one.
 - A repository that sets `auto` needs the version that knows the key, since an older one refuses an unknown key.
 - `By hand` at the start of a definition-of-done item now has a meaning a script reads.
 - Owed: the runner, and the record that supersedes 0002 where the ship stops for the operator.

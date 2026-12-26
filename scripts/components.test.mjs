@@ -254,10 +254,22 @@ test('scope takes several deliverables and asks for all of them in one message',
 test('scope cuts every branch before it writes a plan', () => {
   const cut = skillStep('scope', 4);
   assert.match(cut, /^4\. \*\*The lane branches, before anything is written\.\*\* Each lane has its own, and all are cut before any plan is written/);
-  const switches = cut.indexOf('one lane at a time, `git switch <branch>` and steps 5 to 8');
+  const switches = cut.indexOf('one lane to scope at a time, `git switch <branch>` and steps 5 to 8');
   assert.ok(switches > cut.lastIndexOf('git switch -c'), 'the lanes are written one by one once the last is cut');
   assert.match(cut, /a needed lane before the one that needs it/);
   assert.match(skillStep('scope', 6), /^6\. \*\*The plan\*\*/, 'the plan comes after');
+  // The first row's branch holds that lane's plan once it is scoped, so a later row is not cut from its tip.
+  assert.match(cut, /cut from the commit that planned it, not from the tip.*-S "### D<n> " origin\/<its branch> -- <plans>\/ROADMAP\.md`.*`git switch -c <branch> --no-track <commit>`, then the same merge/);
+  assert.match(cut, /No such commit, or one that holds another lane's unshipped plan: cut from the default branch/);
+  assert.doesNotMatch(cut, /git switch -c <branch> --no-track origin\/<its branch>/);
+});
+
+test('scope numbers a record past those the other lane branches hold', () => {
+  assert.match(skillStep('scope', 5), /where another lane scoped here, or a lane branch on the remote \(`git ls-tree --name-only origin\/<branch> <records>\/`\), holds the number, give this record the next free one/);
+});
+
+test('scope opens a queued lane without rewriting its plan', () => {
+  assert.match(skillStep('scope', 1), /only offered for opening, its plan not rewritten: step 4's switch and merge, step 7's `--stops` and `--overlap`, then step 9\./);
 });
 
 test('scope asks each lane\'s autonomy and recommends to-ready', () => {
