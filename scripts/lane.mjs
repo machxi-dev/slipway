@@ -20,6 +20,9 @@ export function parseLaneArg(arg) {
   return { n: Number(m[1]), k: m[2] === undefined ? null : Number(m[2]) };
 }
 
+/** Lane n's branch: the one its plan names, or lane.branch's where there is no plan or it has no `- Branch:` line. */
+const namedBranch = (config, n, plan) => (plan && branchOf(plan)) || laneBranch(config, n);
+
 /**
  * The lane: from the argument, else from the current branch through lane.branch, else from the plan whose
  * `- Branch:` line names the current branch (§14: a branch the pattern does not match).
@@ -40,7 +43,7 @@ export function findLane(root, config, arg) {
   }
   const planFile = path.join(plansDir, planName(n));
   const plan = existsSync(planFile) ? parsePlan(readFileSync(planFile, 'utf8')) : null;
-  const laneBranchName = (plan && branchOf(plan)) || laneBranch(config, n);
+  const laneBranchName = namedBranch(config, n, plan);
   const decisionsFile = path.join(plansDir, decisionsName(n));
   return {
     n,
@@ -172,7 +175,8 @@ function remotePlan(root, config, lane) {
  * roadmap entry names, `shipped` those that have merged: SHIPPED.md's on the default branch, since a lane's ship commit
  * writes its row before the merge; the checked-out one's only where there is no default branch to read. A lane's plan is
  * the one its own branch holds, the branch it names where two do, since a copy elsewhere is as old as that branch's cut;
- * `own` is a Map of those alone, n → { n, plan, ref }. Lane `mine.n`'s plan is `mine.plan`, where `mine` is given.
+ * `own` is a Map of those alone, n → { n, plan, ref, claims }, `claims` the branches whose plan for the lane names that
+ * same branch: with two of them nothing says which is the lane's. Lane `mine.n`'s plan is `mine.plan`, where `mine` is given.
  */
 function knownLanes(root, config, lanes, mine) {
   const dir = plansPath(config);
@@ -188,7 +192,11 @@ function knownLanes(root, config, lanes, mine) {
   const own = new Map();
   for (const lane of lanes) {
     const p = remotePlan(root, config, lane);
-    if (p && (!own.has(lane.n) || p.ref === originRef(branchOf(p.plan)))) own.set(lane.n, p);
+    if (!p) continue;
+    const before = own.get(lane.n);
+    const branch = namedBranch(config, p.n, p.plan);
+    const claims = [...(before?.claims ?? []), ...(p.ref === originRef(branch) ? [branch] : [])];
+    own.set(lane.n, { ...(!before || p.ref === originRef(branch) ? p : before), claims });
   }
   const plans = new Map();
   for (const { n, plan } of [...listPlans(files.dir), ...own.values(), ...(mine ? [mine] : [])]) plans.set(n, { n, plan, status: statusWord(plan.header.Status) });
@@ -198,7 +206,8 @@ function knownLanes(root, config, lanes, mine) {
 /**
  * The lanes origin's branches hold a plan for and that have not merged, for the queue of `slipway auto` (record 0007):
  * { found, known, lanes }, `found` in number order, each a lane as findLane gives it, read from its branch and from no
- * checkout, with `ref` and `status` beside. `known` and `lanes` go to laneStops, so that it reads nothing twice.
+ * checkout, with `ref`, `status`, `names`, the branch its plan is for, and `claims` (knownLanes) beside. `known` and
+ * `lanes` go to laneStops, so that it reads nothing twice.
  */
 export function openLanes(root, config, branches) {
   const lanes = remoteLanes(root, config, branches);
@@ -207,9 +216,11 @@ export function openLanes(root, config, branches) {
   const found = [...known.own.values()]
     .filter(({ n }) => !known.shipped.has(n))
     .sort((a, b) => a.n - b.n)
-    .map(({ n, plan, ref }) => ({
+    .map(({ n, plan, ref, claims }) => ({
       n,
       plan,
+      names: namedBranch(config, n, plan),
+      claims,
       status: statusWord(plan.header.Status),
       ref,
       branch: ref.slice(originRef('').length),

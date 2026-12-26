@@ -38,15 +38,38 @@ const tryGit = (cwd, args) => {
 export const FETCH_TIMEOUT_MS = 15_000;
 
 /**
+ * The environment to read origin in, with never a prompt: not on the terminal, not from ssh (unless the repository sets
+ * its own ssh command), not from a credential manager's window. A read that would ask fails; a timeout ends one that hangs.
+ */
+function quietEnv(cwd) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  if (!env.GIT_SSH_COMMAND && tryGit(cwd, ['config', 'core.sshCommand']) === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+/** The default branch as origin itself names it now, by its short name, or null when origin does not say. */
+export function remoteHead(cwd) {
+  try {
+    const out = execFileSync('git', ['-c', 'credential.interactive=never', 'ls-remote', '--symref', 'origin', 'HEAD'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: quietEnv(cwd),
+      timeout: FETCH_TIMEOUT_MS,
+    });
+    return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The branches origin has, fetched first, as short names. None when there is no origin; when the fetch fails or
  * times out, as offline or where it would ask for a credential, the remote-tracking refs already here.
  */
 export function remoteBranches(cwd) {
   if (tryGit(cwd, ['remote', 'get-url', 'origin']) === null) return [];
-  // Never a prompt: not on the terminal, not from ssh (unless the repository sets its own ssh command), not from a
-  // credential manager's window. A fetch that would ask fails, and the timeout ends one that hangs regardless.
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-  if (!env.GIT_SSH_COMMAND && tryGit(cwd, ['config', 'core.sshCommand']) === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  const env = quietEnv(cwd);
   try {
     execFileSync('git', ['-c', 'credential.interactive=never', 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'], {
       cwd,

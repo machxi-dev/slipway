@@ -13,7 +13,7 @@ import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './wo
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
 import { dryRun, holdRunner } from './queue.mjs';
-import { TARGET,fixedLoad, formatReport } from './report.mjs';
+import { TARGET, fixedLoad, formatReport } from './report.mjs';
 
 const USAGE = `usage: slipway <verb> [args]
 
@@ -200,7 +200,8 @@ const verbs = {
     return 0;
   },
   async auto(args, { cwd, out }) {
-    const { root, config } = setup(cwd);
+    // Not the checkout's config: the runner obeys the default branch's.
+    const root = needRepo(cwd);
     const { opts, rest } = options(args, { values: ['max'], flags: ['dry-run'] });
     const named = rest.map((arg) => {
       const { n, k } = parseLaneArg(arg);
@@ -209,7 +210,7 @@ const verbs = {
     });
     if (opts.max !== undefined && !/^[1-9]\d*$/.test(opts.max)) throw new UsageError('--max must be a number of lanes, 1 or more');
     if (opts['dry-run']) {
-      for (const line of dryRun(root, config, { named, max: opts.max && Number(opts.max) })) out(line);
+      for (const line of dryRun(root, { named, max: opts.max && Number(opts.max) })) out(line);
       return 0;
     }
     if (path.resolve(mainRoot(root)) !== path.resolve(root)) throw new UsageError(`run it from the main checkout, ${mainRoot(root)}`);
@@ -220,7 +221,7 @@ const verbs = {
       release();
     }
   },
-  async report(args,{ cwd, pluginRoot, out }) {
+  async report(args, { cwd, pluginRoot, out }) {
     const { root, config } = setup(cwd);
     const { opts, rest } = options(args, { values: ['step'], flags: ['check'] });
     const lane = findLane(root, config, rest[0]);

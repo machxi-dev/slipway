@@ -3,13 +3,15 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, ConfigError, normalize } from './config.mjs';
-import { commonDir, defaultRef, remoteBranches, showFile } from './git.mjs';
+import { commonDir, remoteBranches, remoteHead, showFile } from './git.mjs';
 import { laneStops, openLanes } from './lane.mjs';
 import { RUNNER_LOCK, acquire } from './lock.mjs';
-import { branchOf, contractOf } from './plan.mjs';
+import { contractOf } from './plan.mjs';
 import { needStops } from './stops.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
+/** On one line, and without what a terminal would act on. */
+const plain = (text) => text.replace(/[\u0000-\u0020\u007f-\u009f]+/g, ' ').trim();
 
 // ---- the log -----------------------------------------------------------------------------------------------
 
@@ -22,7 +24,8 @@ export const logPath = (cwd) => path.join(commonDir(cwd), 'slipway', 'auto.jsonl
  * - `session-end`: { id, ended, cost };
  * - `proof`, a green gate, with CI where the lane has it: { head };
  * - `stop`: { head, reason };
- * - `merge`, one per stage it reached: { stage, head }.
+ * - `merge`, one per stage it reached: { stage, head }. The first records the ship commit's hash as soon as the ship
+ *   session has pushed it, and again when a fix-forward moves the branch: it alone says that the commit is the runner's.
  *
  * `head` is the lane branch's commit on origin. A line that is no event, as one cut short by a crash, is skipped.
  */
@@ -80,42 +83,51 @@ export function leftToSpend(plan, events, n) {
 
 // ---- the queue ---------------------------------------------------------------------------------------------
 
-/** The config on the default branch, which the runner obeys: a lane's, or a checkout's, may be another. */
-export function defaultConfig(root, config) {
-  const ref = defaultRef(root, config.defaultBranch);
-  const text = ref && showFile(root, ref, CONFIG_FILE);
-  if (!text) throw usage(`no ${CONFIG_FILE} on ${config.defaultBranch}, and slipway auto obeys no other`);
-  const file = `${CONFIG_FILE} on ${config.defaultBranch}`;
+/**
+ * The config the runner obeys: the one on origin's default branch, as fetched. Origin says which branch that is, since a
+ * checkout's config may name another, and a branch or a commit that is only here may be a lane's.
+ */
+export function defaultConfig(root) {
+  const branch = remoteHead(root);
+  if (branch === null) throw usage('origin does not say which branch is its default one: slipway auto needs an origin it can reach, whose HEAD is a branch it has');
+  const file = `${CONFIG_FILE} on origin/${branch}`;
+  const text = showFile(root, `refs/remotes/origin/${branch}`, CONFIG_FILE);
+  if (text === null) throw usage(`no ${file}, and slipway auto obeys no other`);
   let raw;
   try {
     raw = JSON.parse(text);
   } catch (err) {
     throw new ConfigError(file, [`not valid JSON: ${err.message}`]);
   }
-  return normalize(raw, file);
+  const config = normalize(raw, file);
+  if (config.defaultBranch !== branch) throw usage(`${file} names ${config.defaultBranch} as the default branch, and origin's is ${branch}; make them agree`);
+  return config;
 }
 
-/** Where a lane stands, as { state, why, waitsFor }: see laneQueue. */
-function standing({ lane, known, events, head, named }) {
+/** Where a lane stands, as { state, why, waitsFor, logged }: see laneQueue. */
+function standing({ lane, known, events, head, named, began }) {
   const { n, plan, status, branch } = lane;
   const contract = contractOf(plan);
-  const at = (state, why = [], waitsFor = []) => ({ state, why, waitsFor });
+  const at = (state, why = [], { waitsFor = [], logged = false } = {}) => ({ state, why, waitsFor, logged });
+  // Before its autonomy, which is read from one of them.
+  if (lane.claims.length > 1) return at('stopped', [`its plan is on more than one branch, each named by its own copy: ${lane.claims.join(', ')}`]);
   // An `Autonomy:` nobody can read may have been meant as to-merge, so it is told and not taken for `off`.
   if (contract.autonomy === 'off' && !contract.problems.some((p) => p.key === 'Autonomy')) return at('off');
   if (contract.problems.length) return at('stopped', contract.problems.map((p) => p.message));
-  if (branchOf(plan) !== branch) return at('stopped', [`its plan names the branch ${branchOf(plan) ?? '(none)'}, and is on ${branch}`]);
+  if (lane.names !== branch) return at('stopped', [`its plan is for the branch ${lane.names}, and is on ${branch}`]);
   const { stops } = needStops(known, n);
   if (stops.length) return at('stopped', stops);
 
   const own = events.filter((e) => e.lane === n);
   const last = own.at(-1);
   // What came after a stop, as a run that named the lane, has taken its place.
-  if (last?.event === 'stop' && last.head === head && !named.includes(n)) return at('stopped', [String(last.reason ?? 'no reason was logged')]);
-  if (status === 'shipped' && !own.some((e) => e.event === 'merge' || (e.event === 'session' && e.kind === 'ship'))) {
-    return at('ready', ['the operator made its ship commit, and it is not merged yet']);
+  if (last?.event === 'stop' && last.head === head && !(named.includes(n) && events.indexOf(last) < began)) {
+    return at('stopped', [plain(String(last.reason ?? '')) || 'no reason was logged'], { logged: true });
   }
+  const runners = contract.autonomy === 'to-merge' && own.some((e) => e.event === 'merge' && e.head === head);
+  if (status === 'shipped' && !runners) return at('ready', ['it has a ship commit the runner did not make, which has not merged']);
   const waitsFor = contract.needs.filter((m) => !known.shipped.has(m)).sort((a, b) => a - b);
-  if (waitsFor.length) return at('waits', [], waitsFor);
+  if (waitsFor.length) return at('waits', [], { waitsFor });
   const proof = own.findLast((e) => e.event === 'proof');
   if (contract.autonomy === 'to-ready' && proof?.head === head) return at('ready', ['it is built and proved, and waits for /slipway:ship']);
   return at('start');
@@ -123,22 +135,27 @@ function standing({ lane, known, events, head, named }) {
 
 /**
  * The lanes on origin that are planned or in progress, or whose ship commit has not merged, in number order. Each is
- * openLanes's lane with { head, autonomy, left, state, why, waitsFor, stops, warnings }:
+ * openLanes's lane with { head, autonomy, left, state, why, waitsFor, logged, stops, warnings }:
  * - `start`: it can start, or go on;
  * - `waits`: a lane it needs has not merged, `waitsFor` naming each;
  * - `ready`: it waits for the operator to ship it;
- * - `stopped`: `why` says for what; tried again once its branch has moved, or when `named` has its number;
+ * - `stopped`: `why` says for what, `logged` that the words are the log's, which a session may have written; a logged
+ *   stop is tried again once the branch has moved, or when `named` has the lane's number;
  * - `off`: the operator's, and no part of the queue.
+ *
+ * `began` is how many events the log held when the run began, readLog(root).length. A run that reads the queue again
+ * after each lane gives it, so that naming a lane takes up the stop it had before, and never one from this run.
  *
  * `stops` and `warnings` are laneStops's: a reason there ends a to-merge lane before its merge, not before its start.
  */
-export function laneQueue(root, config, { named = [], events = readLog(root), branches } = {}) {
+export function laneQueue(root, config, { named = [], events = readLog(root), began = events.length, branches } = {}) {
   const { found, known, lanes } = openLanes(root, config, branches);
   return found
-    .filter((lane) => ['planned', 'in progress', 'shipped'].includes(lane.status))
+    // With two copies of a plan, the status is one copy's, and must not hide the other.
+    .filter((lane) => lane.claims.length > 1 || ['planned', 'in progress', 'shipped'].includes(lane.status))
     .map((lane) => {
       const head = execFileSync('git', ['rev-parse', '--verify', lane.ref], { cwd: root, encoding: 'utf8' }).trim();
-      const stand = standing({ lane, known, events, head, named });
+      const stand = standing({ lane, known, events, head, named, began });
       // After the ship commit the check would name that commit's own files (§4.2).
       const read = stand.state !== 'off' && lane.status !== 'shipped';
       const { stops, warnings } = read ? laneStops(root, config, lane, { lanes, known }) : { stops: [], warnings: [] };
@@ -165,16 +182,14 @@ export function runOrder(queue, max = Infinity) {
   return order;
 }
 
-/** On one line, and without what a terminal would act on. */
-const plain = (text) => text.replace(/[\u0000-\u0020\u007f-\u009f]+/g, ' ').trim();
 const names = (lanes) => lanes.map((m) => `D${m}`).join(', ');
 
 /** What `slipway auto --dry-run` prints: the order, then the lanes that would not start, each with its reasons. */
 export function queueLines(queue, max) {
   const order = runOrder(queue, max);
   const details = (l) => [
-    // A reason that stands in the lane's own line is not said twice.
-    ...l.stops.filter((s) => !l.why.some((w) => s.endsWith(w))).map((s) => `   stop: ${plain(s)}`),
+    // A reason that stands in the lane's own line is not said twice; one from the log hides none of the script's.
+    ...l.stops.filter((s) => l.logged || !l.why.some((w) => s.endsWith(w))).map((s) => `   stop: ${plain(s)}`),
     ...l.warnings.map((w) => `   warning: ${plain(w)}`),
   ];
   const told = (l) => {
@@ -191,9 +206,9 @@ export function queueLines(queue, max) {
 }
 
 /** `slipway auto --dry-run`: the lines to print. It takes no lock and writes nothing but the refs its fetch brings. */
-export function dryRun(root, checkoutConfig, { named = [], max } = {}) {
+export function dryRun(root, { named = [], max } = {}) {
   const branches = remoteBranches(root);
-  const config = defaultConfig(root, checkoutConfig);
+  const config = defaultConfig(root);
   const queue = laneQueue(root, config, { named, branches });
   for (const n of named) if (!queue.some((l) => l.n === n)) throw usage(`D${n} has no plan on a lane branch on origin that is still to merge`);
   // Lanes that are named are the whole run.

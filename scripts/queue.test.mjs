@@ -22,7 +22,7 @@ function clone(t) {
   const repo = tempRepo(t);
   assert.equal(slipway(repo, ['init', '--check', 'x']).code, 0);
   const origin = path.join(path.dirname(repo), 'origin.git');
-  git(path.dirname(repo), 'init', '-q', '--bare', origin);
+  git(path.dirname(repo), 'init', '-q', '--bare', '-b', 'main', origin);
   git(repo, 'remote', 'add', 'origin', origin);
   commit(repo, 'init');
   git(repo, 'push', '-q', 'origin', 'main');
@@ -50,6 +50,9 @@ const MERGE = '- Autonomy: to-merge';
 const READY = '- Autonomy: to-ready';
 
 const shippedRow = (repo, n) => `${readFileSync(path.join(repo, 'docs/plan/SHIPPED.md'), 'utf8').trimEnd()}\n| D${n} | Lane ${n} | 2026-12-26 | |\n`;
+/** Push D<n>'s ship commit to its branch, its plan with these header lines. Returns the new head. */
+const shipCommit = (repo, n, ...lines) =>
+  push(repo, `lane/D${n}`, { [`docs/plan/D${n}.md`]: plan(n, ...lines).replace('planned', 'shipped 2026-12-26'), 'docs/plan/SHIPPED.md': shippedRow(repo, n) });
 /** Put D<n>'s row in SHIPPED.md on the default branch, as its merge does. */
 function merged(repo, n) {
   write(repo, 'docs/plan/SHIPPED.md', shippedRow(repo, n));
@@ -96,12 +99,33 @@ test('the next lane is the lowest whose needs have merged', (t) => {
   assert.deepEqual(runOrder(first).map((l) => l.n), [4, 2, 3]);
   assert.deepEqual(runOrder(first, 2).map((l) => l.n), [4, 2]);
   // Its ship commit alone is no merge: the row has to be on the default branch.
-  push(repo, 'lane/D4', { 'docs/plan/D4.md': plan(4, MERGE).replace('planned', 'shipped 2026-12-26'), 'docs/plan/SHIPPED.md': shippedRow(repo, 4) });
+  const head = shipCommit(repo, 4, MERGE);
   assert.deepEqual(states(repo), { D2: 'waits', D3: 'waits', D4: 'ready', D5: 'waits' }, 'the operator is shipping D4');
-  logEvent(repo, { lane: 4, event: 'session', id: 'a', kind: 'ship', cap: 3 });
+  logEvent(repo, { lane: 4, event: 'merge', stage: 'prepared', head });
   assert.equal(nextLane(queue(repo)).n, 4, 'the runner is, and goes on');
   merged(repo, 4);
   assert.equal(nextLane(queue(repo)).n, 2);
+});
+
+test("a ship commit is the runner's only where the log has its hash", (t) => {
+  const repo = clone(t);
+  const head = lane(repo, 2, MERGE);
+  // The runner's ship session stopped; then the operator shipped the lane, and has not merged it yet.
+  logEvent(repo, { lane: 2, event: 'session', id: 'a', kind: 'ship', cap: 3 });
+  logEvent(repo, { lane: 2, event: 'session-end', id: 'a', ended: 'done', cost: 1 });
+  logEvent(repo, { lane: 2, event: 'stop', head, reason: 'an open decision line' });
+  const operators = shipCommit(repo, 2, MERGE);
+  assert.deepEqual([states(repo).D2, states(repo, 2).D2], ['ready', 'ready']);
+  // The runner's own, on which it stopped: named, it goes on.
+  logEvent(repo, { lane: 2, event: 'merge', stage: 'prepared', head: operators });
+  assert.equal(states(repo).D2, 'start');
+  logEvent(repo, { lane: 2, event: 'stop', head: operators, reason: 'the gate is red' });
+  assert.deepEqual([states(repo).D2, states(repo, 2).D2], ['stopped', 'start']);
+  // The operator's again once they moved the branch, and wherever they lowered the lane to to-ready.
+  const lowered = shipCommit(repo, 2, READY);
+  assert.equal(states(repo).D2, 'ready');
+  logEvent(repo, { lane: 2, event: 'merge', stage: 'prepared', head: lowered });
+  assert.equal(states(repo).D2, 'ready');
 });
 
 test('a stopped lane holds back only the lanes that need it', (t) => {
@@ -135,6 +159,55 @@ test('a stopped lane is tried again when its branch moved or when it is named', 
   assert.equal(states(repo).D2, 'stopped');
   push(repo, 'lane/D2', { 'src/d2/a.mjs': 'a\n' });
   assert.equal(states(repo).D2, 'start');
+});
+
+test('naming a lane takes up the stop it had before the run, and none from the run itself', (t) => {
+  const repo = clone(t);
+  const head = lane(repo, 2, MERGE);
+  logEvent(repo, { lane: 2, event: 'stop', head, reason: 'red' });
+  const began = readLog(repo).length;
+  const state = () => laneQueue(repo, loadConfig(repo), { named: [2], began })[0].state;
+  assert.equal(state(), 'start');
+  logEvent(repo, { lane: 2, event: 'session', id: 'a', kind: 'fix', cap: 8 });
+  logEvent(repo, { lane: 2, event: 'stop', head, reason: 'red again' });
+  assert.equal(state(), 'stopped');
+  assert.equal(states(repo, 2).D2, 'start', 'the next run that names it');
+});
+
+test('a lane whose plan is on two branches that each claim it is stopped', (t) => {
+  const repo = clone(t);
+  lane(repo, 2, READY);
+  const copy = (...lines) => plan(2, ...lines).replace('lane/D2', 'topic/two');
+  const why = ['its plan is on more than one branch, each named by its own copy: lane/D2, topic/two'];
+  // Whatever the other copy says, also that it is done with or is no lane for the runner.
+  for (const text of [copy(MERGE, '- Spend: $99 per step, $99 for the ship'), copy(MERGE).replace('planned', 'dropped'), copy()]) {
+    push(repo, 'topic/two', { 'docs/plan/D2.md': text });
+    const [two] = queue(repo, 2);
+    assert.deepEqual([two.state, two.why], ['stopped', why]);
+  }
+  // A copy that names the other branch claims nothing.
+  push(repo, 'lane/D2', { 'docs/plan/D2.md': copy(READY) });
+  push(repo, 'topic/two', { 'docs/plan/D2.md': copy(MERGE) });
+  const [two] = queue(repo);
+  assert.deepEqual([two.state, two.branch, two.autonomy], ['start', 'topic/two', 'to-merge']);
+});
+
+test("a plan with no Branch line is for lane.branch's branch", (t) => {
+  const repo = clone(t);
+  push(repo, 'lane/D2', { 'docs/plan/D2.md': plan(2, READY).replace(/- Branch: .*\n/, '') });
+  push(repo, 'lane/D3', { 'docs/plan/D3.md': plan(3, READY).replace('lane/D3', 'topic/gone') });
+  const [two, three] = queue(repo);
+  assert.deepEqual([two.state, two.branch], ['start', 'lane/D2']);
+  assert.deepEqual([three.state, three.why], ['stopped', ['its plan is for the branch topic/gone, and is on lane/D3']]);
+});
+
+test("a logged reason hides none of the script's own", (t) => {
+  const repo = clone(t);
+  const head = lane(repo, 2, MERGE, '- Migrations: yes');
+  for (const [reason, told] of [['migrations', 'migrations'], ['', 'no reason was logged'], [undefined, 'no reason was logged']]) {
+    logEvent(repo, { lane: 2, event: 'stop', head, reason });
+    assert.equal(slipway(repo, ['auto', '--dry-run']).stdout, `no lane can start\nD2 (to-merge): stopped: ${told}\n   stop: docs/plan/D2.md:8: migrations\n`);
+  }
 });
 
 test('a to-ready lane is ready once the head it has is proved', (t) => {
@@ -192,13 +265,26 @@ test("the runner obeys the default branch's config, not the checkout's", (t) => 
   const config = loadConfig(repo);
   const file = path.join(repo, 'slipway.config.json');
   const raw = JSON.parse(readFileSync(file, 'utf8'));
-  writeFileSync(file, JSON.stringify({ ...raw, auto: { allow: ['pnpm'] } }));
-  assert.deepEqual(loadConfig(repo).auto.allow, ['pnpm']);
-  assert.deepEqual(defaultConfig(repo, loadConfig(repo)), config);
+  lane(repo, 2, MERGE);
+  // A checkout that names another default branch, on which D2 has merged; and a commit on main that is only here.
+  const other = { ...raw, defaultBranch: 'topic/own', auto: { allow: ['pnpm'] } };
+  push(repo, 'topic/own', { 'slipway.config.json': JSON.stringify(other), 'docs/plan/SHIPPED.md': shippedRow(repo, 2) });
+  writeFileSync(file, JSON.stringify(other));
+  commit(repo, 'not pushed');
+  assert.equal(loadConfig(repo).defaultBranch, 'topic/own');
+  assert.deepEqual(defaultConfig(repo), config);
+  assert.equal(slipway(repo, ['auto', '--dry-run']).stdout, '1. D2 (to-merge): can start, $11.00 left to spend\n');
+  // Origin's default branch is the one it names, and its config has to agree.
+  git(repo, 'push', '-q', 'origin', 'main');
+  assert.throws(() => defaultConfig(repo), /slipway\.config\.json on origin\/main names topic\/own as the default branch, and origin's is main/);
   git(repo, 'rm', '-q', '-f', 'slipway.config.json');
   commit(repo, 'no config');
   git(repo, 'push', '-q', 'origin', 'main');
-  assert.throws(() => defaultConfig(repo, config), /no slipway\.config\.json on main/);
+  assert.throws(() => defaultConfig(repo), /no slipway\.config\.json on origin\/main/);
+  git(repo, 'remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git'));
+  const r = slipway(repo, ['auto', '--dry-run']);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /origin does not say which branch is its default one/);
 });
 
 test('a second runner in the clone is refused', async (t) => {
