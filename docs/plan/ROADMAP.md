@@ -8,19 +8,21 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 - **Dogfood fixes** — defects found by running lanes with slipway on slipway (D1, PR #23). D2, D3, D4, D5, D6.
 - **Context** — what a session loads and what enforces the process, checked against Claude Code's own guidance (2026-12-21). D7.
 - **Docs alignment** — where Slipway leans on behaviour Claude Code's docs contradict, or leaves a documented mechanism unused (review of 2026-12-23). D8.
-- **Autonomous queue** — several scoped deliverables delivered one after another without the operator, who hears of a lane that needs them (design agreed 2026-12-25). D9, D10.
+- **Autonomous queue** — several scoped deliverables delivered one after another without the operator, who hears of a lane that needs them (design agreed 2026-12-25). D9, D10, D11.
 
 ## Planned
 
 <!-- One entry per planned row: "### D<n> — <title>", its one-line scope, what it needs, the records it will likely write or touch. -->
 
-### D10 — Run the queue with slipway auto
+### D11 — Finish the runner's loose ends
 
-A script opens each scoped lane that may run alone, builds and ships it in fresh headless sessions up to the point its plan allows, notifies when a lane needs the operator, and picks up the next.
+What slipway auto has not yet met in a real session, and the notices that read wrong.
 
-Needs: D9.
+- See a real plan-limit wait and an API error in a session's events, and correct `scripts/session.mjs` by them: `api_retry`, an assistant message's `error`, the result's `api_error_status` (carried from D10.2). The rest of that line was seen in real sessions on 2026-12-26: the launch flags are taken, the tool lists hold, edits work, and subagents write to the `--add-dir` folder.
+- Reword four phrases in the notices: the misfit headline, which blames changes on the default branch even when they are not the cause; "Naming the lane as it is says that it fits"; a refused command cut at 200 characters with no sign that it was cut; and "green in 0 s".
+- Weigh a known gap: a session whose runner was killed can still alter the runner's log.
 
-Records: supersedes 0002, since the ship stops once for the operator today and a lane that may merge alone would not.
+Needs: D10.
 
 ## Candidates
 

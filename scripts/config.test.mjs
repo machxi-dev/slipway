@@ -125,9 +125,9 @@ test('release.title defaults to the tag and fills {version} and {tag}', () => {
 
 test('auto.stopPaths is a list of globs, empty by default', () => {
   const withAuto = (auto) => ({ ...minimal(), auto });
-  assert.deepEqual(normalize(minimal()).auto, { stopPaths: [] });
-  assert.deepEqual(normalize(withAuto({})).auto, { stopPaths: [] });
-  assert.deepEqual(normalize(withAuto({ stopPaths: ['db/**', '**/*.sql', '.env.example'] })).auto, { stopPaths: ['db/**', '**/*.sql', '.env.example'] });
+  assert.deepEqual(normalize(minimal()).auto.stopPaths, []);
+  assert.deepEqual(normalize(withAuto({})).auto.stopPaths, []);
+  assert.deepEqual(normalize(withAuto({ stopPaths: ['db/**', '**/*.sql', '.env.example'] })).auto.stopPaths, ['db/**', '**/*.sql', '.env.example']);
   assert.deepEqual(problemsOf(withAuto(['db/**'])), ['auto: must be an object']);
   assert.deepEqual(problemsOf(withAuto({ stopPaths: 'db/**' })), ['auto.stopPaths: must be a list of non-empty strings']);
   assert.deepEqual(problemsOf(withAuto({ stopPaths: ['db/**', ''] })), ['auto.stopPaths: must be a list of non-empty strings']);
@@ -142,6 +142,36 @@ test('auto.stopPaths is a list of globs, empty by default', () => {
   }
   // `[` and `]` are literals, as in a route's folder.
   assert.deepEqual(normalize(withAuto({ stopPaths: ['app/[id]/page.tsx', 'db'] })).auto.stopPaths, ['app/[id]/page.tsx', 'db']);
+});
+
+test('auto.allow and auto.notify are checked, and absent by default', () => {
+  const withAuto = (auto) => ({ ...minimal(), auto });
+  for (const raw of [minimal(), withAuto({}), withAuto({ notify: null })]) {
+    assert.deepEqual(normalize(raw).auto, { stopPaths: [], allow: [], notify: null });
+  }
+  const allow = ['pnpm', 'gh api', 'pnpm exec', './scripts/seed.mjs', 'docker compose', 'npm run test:unit', 'git merge-base', 'cargo'];
+  const auto = normalize(withAuto({ allow, notify: 'node tell.mjs | tee log' })).auto;
+  assert.deepEqual(auto.allow, allow);
+  assert.equal(auto.notify, 'node tell.mjs | tee log');
+  assert.deepEqual(problemsOf(withAuto({ allow: 'pnpm' })), ['auto.allow: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withAuto({ allow: ['pnpm', ''] })), ['auto.allow: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withAuto({ notify: '' })), ['auto.notify: must be a non-empty string or null']);
+  assert.deepEqual(problemsOf(withAuto({ notify: ['tell'] })), ['auto.notify: must be a non-empty string or null']);
+  const refused = (command, why) => {
+    const problems = problemsOf(withAuto({ allow: [command] }));
+    assert.equal(problems.length, 1, command);
+    assert.ok(problems[0].startsWith(`auto.allow: "${command}" `), problems[0]);
+    assert.match(problems[0], why, command);
+  };
+  // Everything, or an entry that could end the permission rule or hold a second command.
+  for (const c of ['*', 'pnpm *', 'Bash(*)', 'pnpm)', 'a,b', 'a && b', 'a;b', 'a|b', '$X', '`x`', '"x"', 'a\nb', ' pnpm', 'pnpm ', 'a  b', '-x']) refused(c, /not a command's first words/);
+  for (const c of ['bash', 'sh -c', '/bin/zsh', 'Bash', 'cmd.exe', 'pwsh', 'docker exec web bash', 'env', 'sudo pnpm', 'xargs', '.', '/']) refused(c, /names a shell/);
+  for (const c of ['gh pr merge', 'GH pr merge', 'gh pr merge 3', 'gh -R o/r pr merge', 'git merge', 'gh pr ready', 'git tag', 'slipway tag', 'slipway forge merge', 'gh.exe release create']) {
+    refused(c, /merges, marks ready or tags/);
+  }
+  for (const c of ['gh', 'glab', 'gh pr', 'gh release', 'glab mr', 'gh -R o/r', 'gh pr -R o/r', 'gh.exe']) refused(c, /opens commands that merge/);
+  const narrow = ['gh api', 'gh pr checkout', 'gh pr comment', 'gh label', 'glab api', 'gh release download'];
+  assert.deepEqual(normalize(withAuto({ allow: narrow })).auto.allow, narrow);
 });
 
 test('a missing file says to run init; broken JSON names the file', (t) => {

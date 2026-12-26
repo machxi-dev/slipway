@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { runState } from './forge.mjs';
+import { mergeProblem, mergedAs, runState } from './forge.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
 const PLAN = readFileSync(new URL('./fixtures/plan.md', import.meta.url), 'utf8');
@@ -53,6 +53,7 @@ test('forge none: no pull request or CI, and the merge is a local --no-ff merge 
   assert.equal(slipway(wt, ['forge', 'comment', '--body-file', '../c1.md']).code, 0);
   assert.equal(slipway(wt, ['forge', 'comment', '--body-file', '../c2.md']).code, 0);
   assert.equal(slipway(wt, ['forge', 'comments']).stdout, 'D1.1 reviewed: clean\nD1.2 reviewed: 2 findings, fixed in abc\n');
+  assert.equal(slipway(wt, ['forge', 'comments', '--mine']).stdout, 'D1.1 reviewed: clean\nD1.2 reviewed: 2 findings, fixed in abc\n', 'all of them are this clone’s own');
   assert.equal(slipway(repo, ['forge', 'comments']).stdout, '', 'per worktree');
   // A line cut short by a crash is skipped, not fatal.
   const file = path.join(path.resolve(wt, git(wt, 'rev-parse', '--git-common-dir')), 'slipway', 'comments', 'lane-D1.jsonl');
@@ -90,6 +91,107 @@ test('forge none: merge --branch merges the lane from the main checkout, where a
   assert.equal(git(origin, 'rev-parse', 'main'), git(repo, 'rev-parse', 'main'), 'pushed');
 });
 
+test('merge --sha merges that commit alone, and a merge origin refuses is taken back', (t) => {
+  const { origin, repo } = ready(t, 'none');
+  assert.equal(slipway(repo, ['worktree', 'D1']).code, 0);
+  const wt = path.join(path.dirname(repo), 'clone-D1');
+  git(wt, 'commit', '-q', '--allow-empty', '-m', 'feat: D1.1 a');
+  const proved = git(wt, 'rev-parse', 'HEAD');
+  git(wt, 'commit', '-q', '--allow-empty', '-m', 'later');
+  const before = git(repo, 'rev-parse', 'main');
+  const merge = () => slipway(repo, ['forge', 'merge', '--branch', 'lane/D1', '--sha', proved]);
+  const hook = path.join(origin, '.git', 'hooks', 'pre-receive');
+  mkdirSync(path.dirname(hook), { recursive: true });
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  writeFileSync(path.join(repo, 'note.txt'), 'the operator\n');
+  const refused = merge();
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, /git push origin main: [^]*; the merge was taken back/);
+  assert.equal(git(repo, 'rev-parse', 'main'), before);
+  assert.equal(readFileSync(path.join(repo, 'note.txt'), 'utf8'), 'the operator\n');
+  rmSync(hook);
+  const r = merge();
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(git(origin, 'rev-list', '--parents', '-n', '1', 'main').split(' ').slice(1), [before, proved]);
+  const commit = git(origin, 'rev-parse', 'main');
+  assert.deepEqual(mergedAs(repo, { defaultBranch: 'main', forge: 'none' }, 'lane/D1', proved), { commit, url: null });
+  assert.equal(mergedAs(repo, { defaultBranch: 'main', forge: 'none' }, 'lane/D1', git(wt, 'rev-parse', 'HEAD')), null);
+});
+
+test('merge --sha goes onto origin’s default branch as it was proved with, and publishes no other commit', (t) => {
+  const { origin, repo } = ready(t, 'none');
+  const none = { defaultBranch: 'main', forge: 'none' };
+  assert.equal(slipway(repo, ['worktree', 'D1']).code, 0);
+  const wt = path.join(path.dirname(repo), 'clone-D1');
+  git(wt, 'commit', '-q', '--allow-empty', '-m', 'feat: D1.1 a');
+  const proved = git(wt, 'rev-parse', 'HEAD');
+  const before = git(origin, 'rev-parse', 'main');
+  const merge = (sha = proved) => slipway(repo, ['forge', 'merge', '--branch', 'lane/D1', '--sha', sha]);
+
+  // The operator's commit, not pushed; and one that a merge of the lane's hides under itself.
+  const message = /has commits that are not on origin, which the merge would publish/;
+  const refusedWith = () => {
+    const at = git(repo, 'rev-parse', 'main');
+    assert.match(mergeProblem(repo, none, proved), message);
+    const r = merge();
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, message);
+    assert.equal(git(repo, 'rev-parse', 'main'), at, 'left as it was');
+    assert.equal(git(origin, 'rev-parse', 'main'), before);
+  };
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'mine');
+  refusedWith();
+  git(repo, 'merge', '-q', '--no-ff', '-m', 'm', 'lane/D1');
+  refusedWith();
+  // A merge that changes a file itself is no merge of the runner's.
+  git(repo, 'reset', '-q', '--hard', before);
+  git(repo, 'merge', '-q', '--no-ff', '--no-commit', 'lane/D1');
+  writeFileSync(path.join(repo, 'more.txt'), 'x\n');
+  git(repo, 'add', 'more.txt');
+  git(repo, 'commit', '-q', '-m', "Merge branch 'lane/D1'");
+  refusedWith();
+
+  // What a run cut off between its merge and its push leaves is taken back, and made again on what origin has by now.
+  git(repo, 'reset', '-q', '--hard', before);
+  git(repo, 'merge', '-q', '--no-ff', '-m', "Merge branch 'lane/D1'", 'lane/D1');
+  assert.equal(mergeProblem(repo, none, proved), null);
+  assert.match(mergeProblem(repo, none), message, 'to no other lane');
+  git(origin, 'commit', '-q', '--allow-empty', '-m', 'elsewhere');
+  const moved = merge();
+  assert.notEqual(moved.code, 0);
+  assert.match(moved.stderr, /origin\/main has moved since \w{12} was proved, and is not in it/);
+  const elsewhere = git(origin, 'rev-parse', 'main');
+  git(wt, 'fetch', '-q', 'origin');
+  git(wt, 'merge', '-q', '--no-ff', '-m', 'main in', 'origin/main');
+  const head = git(wt, 'rev-parse', 'HEAD');
+  git(repo, 'merge', '-q', '--no-ff', '-m', "Merge branch 'lane/D1'", head);
+  const r = merge(head);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(git(origin, 'rev-list', '--parents', '-n', '1', 'main').split(' ').slice(1), [elsewhere, head]);
+  assert.equal(git(repo, 'rev-parse', 'main'), git(origin, 'rev-parse', 'main'));
+});
+
+test("a squash carries the commits' messages, and none of the marks that keep CI from running", (t) => {
+  const { repo } = ready(t, 'github');
+  const file = path.join(repo, 'slipway.config.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), merge: 'squash' }));
+  git(repo, 'commit', '-qam', 'squash');
+  git(repo, 'push', '-q', 'origin', 'main');
+  git(repo, 'checkout', '-q', '-b', 'lane/D2');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'feat: D2.1 one\n\nBuilt: it.\n\n[skip ci]');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'fix: D2.1 review findings, no [CI skip] here\n\nBuilt: more.\n\n\nskip-checks: true');
+  git(repo, 'push', '-q', '-u', 'origin', 'lane/D2');
+  const log = path.join(path.dirname(repo), 'gh.log');
+  const fake = path.join(path.dirname(repo), 'gh.mjs');
+  writeFileSync(fake, `import { readFileSync, writeFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\nwriteFileSync(${JSON.stringify(log)}, JSON.stringify({ args, body: readFileSync(args[args.indexOf('--body-file') + 1], 'utf8') }));\n`);
+  const r = slipway(repo, ['forge', 'merge', '--sha', 'HEAD'], { env: { SLIPWAY_GH: fake } });
+  assert.equal(r.code, 0, r.stderr);
+  const { args, body } = JSON.parse(readFileSync(log, 'utf8'));
+  assert.deepEqual(args.toSpliced(5, 1), ['pr', 'merge', 'lane/D2', '--squash', '--body-file', '--match-head-commit', git(repo, 'rev-parse', 'HEAD')]);
+  assert.equal(body, '* feat: D2.1 one\n\nBuilt: it.\n\n* fix: D2.1 review findings, no CI skip here\n\nBuilt: more.\n');
+  assert.equal(existsSync(args[5]), false);
+});
+
 test('forge github goes through gh: an open pull request is reused, and a run is read on the pushed head', (t) => {
   const { repo } = ready(t, 'github');
   git(repo, 'checkout', '-q', '-b', 'lane/D2');
@@ -123,7 +225,7 @@ if (args[0] === 'pr' && args[1] === 'list') console.log(process.env.FAKE_OPEN ??
 else if (args[0] === 'pr' && args[1] === 'create') console.log('https://github.com/o/r/pull/9');
 else if (args[0] === 'run' && args[1] === 'list') console.log(JSON.stringify([{ headSha: ${JSON.stringify(head)}, status: 'completed', conclusion: 'failure', url: 'https://run/1', databaseId: 1 }]));
 else if (args[0] === 'run' && args[1] === 'view') console.log('the failing log');
-else if (args[0] === 'pr' && args[1] === 'view') console.log(JSON.stringify({ comments: [{ body: 'D2.1 reviewed: clean\\n\\nbody' }, { body: 'note' }] }));
+else if (args[0] === 'pr' && args[1] === 'view') console.log(JSON.stringify({ comments: [{ body: 'D2.1 reviewed: clean\\n\\nbody', viewerDidAuthor: true }, { body: 'D2.2 reviewed: clean', viewerDidAuthor: false }, { body: 'note' }] }));
 `,
   );
   const env = { SLIPWAY_GH: fake };
@@ -139,7 +241,14 @@ else if (args[0] === 'pr' && args[1] === 'view') console.log(JSON.stringify({ co
   const runList = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((c) => c[1] === 'list' && c[0] === 'run');
   assert.deepEqual(runList.slice(0, 4), ['run', 'list', '--commit', head]);
   r = slipway(repo, ['forge', 'comments'], { env });
-  assert.equal(r.stdout, 'D2.1 reviewed: clean\nnote\n', r.stderr);
+  assert.equal(r.stdout, 'D2.1 reviewed: clean\nD2.2 reviewed: clean\nnote\n', r.stderr);
+  // A comment whose author gh does not say is not the signed-in account's.
+  r = slipway(repo, ['forge', 'comments', '--mine'], { env });
+  assert.equal(r.stdout, 'D2.1 reviewed: clean\n', r.stderr);
+  // The forge itself refuses a head that is not the commit asked for.
+  slipway(repo, ['forge', 'merge', '--sha', 'HEAD'], { env });
+  const last = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').findLast((l) => l.includes('"merge"')));
+  assert.deepEqual(last, ['pr', 'merge', 'lane/D2', '--merge', '--match-head-commit', head]);
 });
 
 test("pr-open --plan builds the body from the plan's goal, steps and CI line", (t) => {

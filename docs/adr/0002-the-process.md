@@ -1,6 +1,6 @@
 # 0002. The process
 
-- Status: accepted
+- Status: superseded by [0006](0006-the-process.md)
 - Date: 2026-11-27
 - Supersedes: [0001](0001-the-process.md)
 

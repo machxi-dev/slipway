@@ -26,12 +26,11 @@ export function quoteArg(arg, platform = process.platform) {
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The SLIPWAY_* variables a command sees. Branch and lane are removed when they do not apply. */
-export function slipwayEnv({ root, config, name, pluginRoot, base = process.env }) {
+/** The SLIPWAY_* variables a command sees. Branch and lane are removed when they do not apply. `branch` is for a checkout that is on none. */
+export function slipwayEnv({ root, config, name, pluginRoot, base = process.env, branch = currentBranch(root) }) {
   const env = { ...base, SLIPWAY_ROOT: root, SLIPWAY_COMMAND: name, SLIPWAY_PLUGIN_ROOT: pluginRoot };
   delete env.SLIPWAY_BRANCH;
   delete env.SLIPWAY_LANE;
-  const branch = currentBranch(root);
   if (branch) env.SLIPWAY_BRANCH = branch;
   const lane = laneFromBranch(config, branch);
   if (lane) env.SLIPWAY_LANE = lane.id;
@@ -39,7 +38,7 @@ export function slipwayEnv({ root, config, name, pluginRoot, base = process.env 
 }
 
 /** Signal the command and everything it started: its process group on POSIX, its process tree on Windows. */
-function signalTree(child, sig) {
+export function signalTree(child, sig) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
@@ -55,8 +54,10 @@ function signalTree(child, sig) {
 /**
  * Run command `name` with extra `args`, from the repository root. Resolves to the exit code.
  * Throws an Error with code EUSAGE for an unknown name, ELOCKED when the lock cannot be had in time.
+ * `output` is an open file's descriptor that takes what the command prints; without it, this process's own streams do.
+ * `branch` is slipwayEnv's.
  */
-export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs }) {
+export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs, output, branch }) {
   if (!Object.hasOwn(config.commands, name)) {
     const e = new Error(`no command "${name}" in slipway.config.json; it names: ${Object.keys(config.commands).join(', ')}`);
     e.code = 'EUSAGE';
@@ -64,7 +65,7 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
   }
   // The step check is sized by the plugin: the paths changed since the last tree proved green here (§3.3).
   let proved = null;
-  const env = slipwayEnv({ root, config, name, pluginRoot });
+  const env = slipwayEnv({ root, config, name, pluginRoot, branch });
   if (name === 'step-check') {
     let base;
     const i = args.indexOf('--base');
@@ -88,7 +89,8 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     const code = await new Promise((resolve, reject) => {
       // On POSIX the command leads its own process group, so a signal reaches every process it started
       // and the lock is not released while any of them still runs.
-      const child = spawn(command, { cwd: root, shell: true, stdio: 'inherit', env, detached: process.platform !== 'win32' });
+      const stdio = output === undefined ? 'inherit' : ['ignore', output, output];
+      const child = spawn(command, { cwd: root, shell: true, stdio, env, detached: process.platform !== 'win32' });
       if (child.pid) release.setChild?.(child.pid);
       const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
       const forward = (sig) => signalTree(child, sig);

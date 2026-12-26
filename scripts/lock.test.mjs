@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, utimesSync } from '
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { acquire, lockPath } from './lock.mjs';
+import { RUNNER_LOCK, acquire, lockPath } from './lock.mjs';
 import { BIN, git, slipway, tempRepo } from './testing.mjs';
 
 // A repository whose gate is locked, with a second worktree beside it.
@@ -63,6 +63,17 @@ test('a lock held from another worktree refuses at once when the timeout is 0', 
   const r = slipway(other, ['run', 'gate'], { env: { SLIPWAY_LOCK_TIMEOUT: '0' } });
   assert.equal(r.code, 1);
   assert.match(r.stderr, /the lock is held by "gate" \(pid \d+ on .+, .+, since .+\)/);
+});
+
+test("the runner's lock is its own: the gate runs under it", async (t) => {
+  const { repo, other, lock } = setup(t);
+  const release = await acquire(repo, 'slipway auto', { name: RUNNER_LOCK });
+  t.after(release);
+  const r = slipway(repo, ['run', 'gate'], { env: { LOCK_FILE: lock, SLIPWAY_LOCK_TIMEOUT: '0' } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'lock held: true');
+  assert.equal(existsSync(lockPath(repo, RUNNER_LOCK)), true, 'and the gate released only its own');
+  await assert.rejects(acquire(other, 'slipway auto', { name: RUNNER_LOCK, timeoutMs: 0 }), { code: 'ELOCKED' });
 });
 
 test('a waiting command says what it waits for and runs once the lock is released', async (t) => {

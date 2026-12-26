@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 import { SHIPPED_HEADER, setRow, shippedLine } from './ledger.mjs';
-import { removeWorktree, rmdirCommand } from './worktree.mjs';
+import { commitCheckout, removeWorktree, rmdirCommand } from './worktree.mjs';
 
 function ready(t, lane) {
   const repo = tempRepo(t, 'shop');
@@ -42,6 +42,38 @@ test('a lane worktree is made beside the repository, gets lane.copy, and runs la
   writeFileSync(path.join(wt, 'setup.txt'), 'kept');
   assert.equal(slipway(repo, ['worktree', 'D3']).code, 0);
   assert.equal(readFileSync(path.join(wt, 'setup.txt'), 'utf8'), 'kept');
+});
+
+test('a commit gets a checkout of its own, with lane.copy and lane.setup and nothing else of the lane’s worktree', (t) => {
+  const repo = ready(t, { copy: ['.env'], setup: 'node -e "require(\'fs\').writeFileSync(\'setup.txt\', process.env.SLIPWAY_LANE + \' \' + process.env.SLIPWAY_BRANCH)"' });
+  writeFileSync(path.join(repo, '.env'), 'SECRET=1\n');
+  assert.equal(slipway(repo, ['worktree', 'D3']).code, 0);
+  const wt = path.join(path.dirname(repo), 'shop-D3');
+  mkdirSync(path.join(wt, 'nested'));
+  writeFileSync(path.join(wt, 'nested', '.env'), 'hidden\n');
+  const sha = git(wt, 'rev-parse', 'HEAD');
+  const checkout = () => commitCheckout(repo, loadConfig(repo), 3, sha, { pluginRoot: 'x', branch: 'lane/D3' });
+  const place = checkout();
+  assert.equal(place.path, `${wt}-gate`);
+  assert.equal(place.setup, 0);
+  assert.equal(git(place.path, 'rev-parse', 'HEAD'), sha);
+  assert.equal(git(place.path, 'branch', '--show-current'), '');
+  assert.equal(readFileSync(path.join(place.path, '.env'), 'utf8'), 'SECRET=1\n');
+  assert.equal(readFileSync(path.join(place.path, 'setup.txt'), 'utf8'), 'd3 lane/D3');
+  assert.equal(existsSync(path.join(place.path, 'nested')), false);
+  // One left by a run that was cut off is not used again, whatever is in it; nor is its folder when git alone lost it.
+  writeFileSync(path.join(place.path, 'left.txt'), 'x\n');
+  const again = checkout();
+  assert.equal(existsSync(path.join(again.path, 'left.txt')), false);
+  rmSync(again.path, { recursive: true, force: true });
+  checkout().drop();
+  assert.equal(existsSync(place.path), false);
+  assert.doesNotMatch(git(repo, 'worktree', 'list'), /-gate/);
+  // Anything else there is not the runner's to delete.
+  mkdirSync(place.path);
+  writeFileSync(path.join(place.path, 'mine.txt'), 'mine\n');
+  assert.throws(checkout, /shop-D3-gate is where the gate's own checkout goes, and is something else; move it aside/);
+  assert.equal(readFileSync(path.join(place.path, 'mine.txt'), 'utf8'), 'mine\n');
 });
 
 test('a worktree on another branch is refused; an existing branch is checked out', (t) => {
@@ -365,6 +397,29 @@ test('worktree remove finds the plan’s branch from the main checkout on anothe
   assert.equal(r.code, 0, r.stderr);
   assert.equal(git(repo, 'branch', '--list', 'claude/thread-seven'), '');
   assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'claude/thread-seven'), '');
+});
+
+test('told which commit merged, worktree remove takes a squashed lane and keeps one that has more', (t) => {
+  const { repo } = behindOrigin(t);
+  const config = loadConfig(repo);
+  const lane = (n) => {
+    assert.equal(slipway(repo, ['worktree', `D${n}`]).code, 0);
+    const wt = path.join(path.dirname(repo), `shop-D${n}`);
+    git(wt, 'commit', '-q', '--allow-empty', '-m', `D${n}`); // on no other branch, as after a squash
+    git(wt, 'push', '-q', 'origin', `HEAD:refs/heads/lane/D${n}`);
+    return { wt, head: git(wt, 'rev-parse', 'HEAD') };
+  };
+  const six = lane(6);
+  removeWorktree(repo, config, 'D6', { head: six.head });
+  assert.equal(existsSync(six.wt), false);
+  assert.equal(git(repo, 'branch', '--list', 'lane/D6'), '');
+  assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'lane/D6'), '');
+  // A commit that came after the merge, here or on origin.
+  const seven = lane(7);
+  git(seven.wt, 'commit', '-q', '--allow-empty', '-m', 'more');
+  assert.throws(() => removeWorktree(repo, config, 'D7', { head: seven.head }), /^Error: lane\/D7 is on \w{12}, and \w{12} is what merged; nothing was removed$/);
+  assert.throws(() => removeWorktree(repo, config, 'D7', { head: git(seven.wt, 'rev-parse', 'HEAD') }), /^Error: origin\/lane\/D7 is on/);
+  assert.ok(existsSync(seven.wt));
 });
 
 test('worktree remove updates the default branch when the main checkout is on another branch', (t) => {

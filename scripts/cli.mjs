@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ConfigError, loadConfig } from './config.mjs';
-import { repoRoot } from './git.mjs';
+import { mainRoot, repoRoot } from './git.mjs';
 import { runCommand } from './run.mjs';
 import { init, parseInitArgs } from './init.mjs';
 import { acceptRecord, newRecord } from './records.mjs';
@@ -12,6 +12,8 @@ import { docsCheck } from './docs-check.mjs';
 import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
+import { runAuto } from './auto.mjs';
+import { dryRun } from './queue.mjs';
 import { TARGET, fixedLoad, formatReport } from './report.mjs';
 
 const USAGE = `usage: slipway <verb> [args]
@@ -36,6 +38,14 @@ const USAGE = `usage: slipway <verb> [args]
                          needs the other;
                          --stops prints each reason the lane must stop before its merge, and exits 1 when it
                          is to-merge and has one
+  auto [D<n> ...] [--max <lanes>] [--dry-run]
+                         work through the lanes on origin that are to-ready or to-merge (or those named), one
+                         at a time, from the main checkout: build each step in a Claude session of its own, run
+                         the gate, merge and tag a to-merge lane that has no reason to stop, and tell of each that
+                         is ready or stopped. Run again, it goes on where it was. Exits 1 when something outside
+                         the lanes, or CI on the default branch after a merge, ended the run.
+                         --dry-run prints the order a run would take them in, what each has left to spend, and
+                         why another waits or is stopped; changes nothing
   ledger next | add <title> [--scope <line>] | set D<n> "planned"|"in progress" | ship D<n> [--pr <url>]
                          the ledger's rows: the next number, a planned row, a status, a shipped row
   ledger generate [--check]
@@ -54,11 +64,14 @@ const USAGE = `usage: slipway <verb> [args]
                          lanes' worktrees left (or D<n>'s); a folder not empty, held or still a
                          worktree is left and said so; run from inside such a folder, it names the
                          main checkout to run it from, and deletes nothing
-  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments | ready | merge
+  forge pr-open --plan <plan> [--title <t>] | pr | comment --body-file <f> | comments [--mine] | ready
+  forge merge [--sha <sha>]
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);
                          pr-open's body is the plan's goal, step titles and CI line, its title "D<n> — <title>";
-                         comments prints the first line of each comment (under none, the ones recorded locally);
+                         comments prints the first line of each comment (under none, the ones recorded locally),
+                         --mine only of those the signed-in account wrote;
+                         merge --sha merges that commit of the branch and no later one;
                          --branch <b> acts on another branch's, from a checkout where it is not checked out
   release bump patch|minor|major [--date <YYYY-MM-DD>]
                          bump the version in release.versionFile and release.also, and rename
@@ -193,6 +206,23 @@ const verbs = {
     out(`steps: ${built} of ${lane.plan.steps.length} built${next ? `; next: ${next.k}. ${next.title}` : ''}`);
     return 0;
   },
+  async auto(args, { cwd, pluginRoot, out }) {
+    // Not the checkout's config: the runner obeys the default branch's.
+    const root = needRepo(cwd);
+    const { opts, rest } = options(args, { values: ['max'], flags: ['dry-run'] });
+    const named = rest.map((arg) => {
+      const { n, k } = parseLaneArg(arg);
+      if (k !== null) throw new UsageError(`"${arg}" is a step; name the lane as D<n>`);
+      return n;
+    });
+    if (opts.max !== undefined && !/^[1-9]\d*$/.test(opts.max)) throw new UsageError('--max must be a number of lanes, 1 or more');
+    if (opts['dry-run']) {
+      for (const line of dryRun(root, { named, max: opts.max && Number(opts.max) })) out(line);
+      return 0;
+    }
+    if (path.resolve(mainRoot(root)) !== path.resolve(root)) throw new UsageError(`run it from the main checkout, ${mainRoot(root)}`);
+    return runAuto(root, { named, max: opts.max && Number(opts.max), pluginRoot, out });
+  },
   async report(args, { cwd, pluginRoot, out }) {
     const { root, config } = setup(cwd);
     const { opts, rest } = options(args, { values: ['step'], flags: ['check'] });
@@ -289,10 +319,10 @@ const verbs = {
   async forge(args, { cwd, out }) {
     const { root, config } = setup(cwd);
     const [verb, ...more] = args;
-    const { opts } = options(more, { values: ['plan', 'title', 'body-file', 'sha', 'branch'], flags: ['wait', 'log'] });
+    const { opts } = options(more, { values: ['plan', 'title', 'body-file', 'sha', 'branch'], flags: ['wait', 'log', 'mine'] });
     const bodyFile = opts['body-file'] && path.resolve(cwd, opts['body-file']);
     const plan = opts.plan && path.resolve(cwd, opts.plan);
-    const r = await forge(root, config, verb, { plan, title: opts.title, bodyFile, sha: opts.sha, wait: opts.wait, log: opts.log, branch: opts.branch });
+    const r = await forge(root, config, verb, { plan, title: opts.title, bodyFile, sha: opts.sha, wait: opts.wait, log: opts.log, mine: opts.mine, branch: opts.branch });
     for (const l of r.lines) out(l);
     return r.code;
   },

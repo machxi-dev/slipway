@@ -71,9 +71,10 @@ function planBranch(root, config, lane) {
 
 /**
  * Make (or reuse) the lane's worktree. Returns { path, branch, created, copied, skipped, setup }, where setup
- * is the lane.setup exit code, or null when it did not run. `log` receives progress lines.
+ * is the lane.setup exit code, or null when it did not run. `log` receives progress lines. `again` copies the files
+ * and runs lane.setup in a worktree that is there already, for one whose making was cut short or whose setup failed.
  */
-export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } = {}) {
+export function makeWorktree(root, config, arg, { pluginRoot, log = () => {}, again = false } = {}) {
   const found = findLane(root, config, arg);
   // Run from a checkout without the lane's plan, as the main checkout on the default branch: the plan on a branch says.
   const lane = found.plan ? found : { ...found, branch: planBranch(root, config, found) };
@@ -85,20 +86,27 @@ export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } =
     const top = git(dir, ['rev-parse', '--show-toplevel']);
     if (head.status !== 0 || path.resolve(top.stdout.trim()) !== path.resolve(dir)) throw usage(`${dir} exists and is not a worktree; move it aside`);
     if (head.stdout.trim() !== lane.branch) throw usage(`${dir} is a worktree on ${head.stdout.trim()}, not ${lane.branch}`);
-    return out;
+    if (!again) return out;
+  } else {
+    let args;
+    if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) args = [dir, lane.branch];
+    else if (ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${lane.branch}`])) args = ['-b', lane.branch, dir, `origin/${lane.branch}`];
+    else {
+      // A new lane starts from the default branch, never from whatever this checkout has.
+      const from = ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${config.defaultBranch}`]) ? `origin/${config.defaultBranch}` : config.defaultBranch;
+      args = ['-b', lane.branch, '--no-track', dir, from];
+    }
+    const r = git(root, ['worktree', 'add', '-q', ...args]);
+    if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
+    out.created = true;
+    log(`worktree ${dir} on ${lane.branch}`);
   }
-  let args;
-  if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) args = [dir, lane.branch];
-  else if (ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${lane.branch}`])) args = ['-b', lane.branch, dir, `origin/${lane.branch}`];
-  else {
-    // A new lane starts from the default branch, never from whatever this checkout has.
-    const from = ok(main, ['show-ref', '--verify', '-q', `refs/remotes/origin/${config.defaultBranch}`]) ? `origin/${config.defaultBranch}` : config.defaultBranch;
-    args = ['-b', lane.branch, '--no-track', dir, from];
-  }
-  const r = git(root, ['worktree', 'add', '-q', ...args]);
-  if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
-  out.created = true;
-  log(`worktree ${dir} on ${lane.branch}`);
+  return Object.assign(out, furnish(main, dir, config, { pluginRoot, log }));
+}
+
+/** Give a lane's checkout lane.copy's files and run lane.setup in it: { copied, skipped, setup }. `branch` is slipwayEnv's. */
+function furnish(main, dir, config, { pluginRoot, log, branch }) {
+  const out = { copied: [], skipped: [], setup: null };
   // Files the lane needs that git does not carry; named, never printed (§14).
   for (const f of config.lane.copy) {
     const from = path.join(main, f);
@@ -116,11 +124,43 @@ export function makeWorktree(root, config, arg, { pluginRoot, log = () => {} } =
   }
   if (config.lane.setup) {
     log(`lane.setup: ${config.lane.setup}`);
-    const env = slipwayEnv({ root: dir, config, name: 'lane.setup', pluginRoot });
+    const env = slipwayEnv({ root: dir, config, name: 'lane.setup', pluginRoot, branch });
     const s = spawnSync(config.lane.setup, { cwd: dir, shell: true, stdio: 'inherit', env });
     out.setup = s.status ?? 1;
   }
   return out;
+}
+
+/** Whether git lists `dir` as a worktree of the repository that is on no branch. */
+function detachedAt(main, dir) {
+  const entries = (git(main, ['worktree', 'list', '--porcelain']).stdout ?? '').split('\n\n').map((e) => e.trim().split('\n'));
+  return entries.some(([first, ...rest]) => first.startsWith('worktree ') && norm(first.slice(9)) === norm(dir) && rest.includes('detached'));
+}
+
+/**
+ * A checkout of lane n's commit `sha` and nothing beside it, for a gate that nobody watches (record 0007): files an
+ * ignore rule hides in the lane's worktree are not in it. It is `<the lane's worktree>-gate`, on no branch, with
+ * lane.copy's files and lane.setup run as for the lane on `branch`. One that a run which was cut off left there is
+ * deleted first, since nobody knows what it holds. Returns { path, setup, drop }, `drop` deleting it.
+ */
+export function commitCheckout(root, config, n, sha, { pluginRoot, branch, log = () => {} }) {
+  const main = mainRoot(root);
+  const dir = `${laneWorktree(config, main, n)}-gate`;
+  // The folder first, by Node, which takes a link or a Windows junction in it for what it is; then git's entry for it.
+  const drop = () => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    // Twice: git locks one while it is being made, and leaves the lock where it was cut off.
+    const r = git(main, ['worktree', 'remove', '--force', '--force', dir]);
+    if (r.status !== 0) throw new Error(`git worktree remove ${dir}: ${r.stderr.trim()}`);
+  };
+  if (existsSync(dir)) {
+    if (!detachedAt(main, dir)) throw usage(`${dir} is where the gate's own checkout goes, and is something else; move it aside`);
+    drop();
+  }
+  // -f: git may still list the folder of one that is gone.
+  const r = git(main, ['worktree', 'add', '-q', '-f', '--detach', dir, sha]);
+  if (r.status !== 0) throw new Error(`git worktree add: ${r.stderr.trim()}`);
+  return { path: dir, setup: furnish(main, dir, config, { pluginRoot, log, branch }).setup, drop };
 }
 
 /** The worktree that has `branch` checked out, or null; an entry whose folder is gone (prunable) is none. */
@@ -289,8 +329,10 @@ export function cleanOutside(cwd, arg) {
 /**
  * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9). Refuses a
  * worktree with changes. A folder that cannot go yet is left, with the command that deletes it printed.
+ * `head` is the commit that merged, where the caller knows it: a branch that is not on it holds work that did not
+ * merge, and nothing is removed; one that is goes also after a squash, which git itself reads as not merged.
  */
-export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
+export function removeWorktree(root, config, arg, { log = () => {}, head } = {}) {
   const { n } = parseLaneArg(arg);
   const main = mainRoot(root);
   const dir = laneWorktree(config, main, n);
@@ -299,6 +341,13 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
   if (path.resolve(root) === path.resolve(dir)) process.chdir(main);
   updateDefault(main, config, log);
   const lane = { n, branch: laneBranchOf(root, main, dir, config, arg) };
+  if (head) {
+    const here = git(main, ['rev-parse', '-q', '--verify', `refs/heads/${lane.branch}`]).stdout.trim();
+    const there = (git(main, ['ls-remote', '--heads', 'origin', `refs/heads/${lane.branch}`]).stdout ?? '').split(/\s/)[0];
+    for (const [name, at] of [[lane.branch, here], [`origin/${lane.branch}`, there]]) {
+      if (at && at !== head) throw new Error(`${name} is on ${at.slice(0, 12)}, and ${head.slice(0, 12)} is what merged; nothing was removed`);
+    }
+  }
   if (existsSync(dir)) {
     if (registered(main, dir)) {
       const r = git(main, ['worktree', 'remove', dir]);
@@ -320,8 +369,9 @@ export function removeWorktree(root, config, arg, { log = () => {} } = {}) {
     if (!existsSync(dir)) log(`removed ${dir}`);
   }
   if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) {
-    const r = git(main, ['branch', '-d', lane.branch]);
-    if (r.status !== 0) throw new Error(`git branch -d ${lane.branch}: ${r.stderr.trim()}`);
+    const flag = head ? '-D' : '-d';
+    const r = git(main, ['branch', flag, lane.branch]);
+    if (r.status !== 0) throw new Error(`git branch ${flag} ${lane.branch}: ${r.stderr.trim()}`);
     log(`deleted branch ${lane.branch}`);
   }
   if (ok(main, ['remote', 'get-url', 'origin']) && ok(main, ['ls-remote', '--exit-code', '--heads', 'origin', lane.branch])) {

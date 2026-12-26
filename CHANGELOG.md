@@ -2,6 +2,31 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## 0.8.0 — 2026-12-27
+
+### Added
+
+- `/slipway:build D<n> --fix <file>` makes one fix-forward from the file's text and builds no step: one commit, `fix(<scope>): D<n> auto — <what>`, one review, and one comment that begins `D<n> fix reviewed:`. The file may also ask for a merge of the default branch whose conflicts need reading (record 0006, §4.4).
+- `/slipway:ship D<n> --prepare` makes and pushes the ship commit and stops there: it asks nothing and runs no gate, merge or tag. A reason `slipway lane D<n> --stops` names, a step not built or not reviewed, or anything else it would ask ends it before that commit, with the reason (record 0006, §4.5).
+- `slipway forge comments --mine` prints only the comments the signed-in account wrote. `/slipway:build` and `/slipway:ship` read the reviews with it, so nobody else's comment can make an owed review look done; a step reviewed from another account may be reviewed again (§4.4).
+- `auto.allow` in `slipway.config.json`: commands, such as `pnpm` or `gh api`, that a session started by `slipway auto` may run with any arguments. An entry that names a shell, everything, a merge, a tag or marking ready, or that opens those as `gh pr` does, is refused. `auto.notify`: one command that gets a notice's text on standard input, with `SLIPWAY_EVENT`, `SLIPWAY_LANE` and `SLIPWAY_URL` in its environment. A config that sets either needs this version: 0.7 refuses the keys as unknown (record 0007, §4.2).
+- `slipway auto [D<n> ...] [--max <lanes>] --dry-run` prints the queue, the lanes on origin that are `to-ready` or `to-merge`: the order a run would take them in, what each has left to spend, and why another waits or is stopped. It changes nothing (record 0007, §4.2).
+- `slipway auto [D<n> ...] [--max <lanes>]` works through that queue: it makes a lane's worktree and opens it, merges the default branch in, builds each step in a headless Claude session of its own, runs the gate, waits for CI where the lane has it on, and comments on the pull request when the lane is ready or stopped, with why and the command that goes on. A step that is blocked or not reviewed, a finding of the security reviewer, a change to the plan's contract or a closed decision line, a gate or CI run still red after two fixes, and the spend limit each stop a lane; the next one goes on. A lane stopped for a security finding goes on only when it is named. The same command goes on after a run that was cut off (record 0007, §4.2).
+- `slipway auto` ships a `to-merge` lane that has no reason to stop: a session makes the ship commit, and the script checks that it holds the ship's files and nothing else, proves it with CI and the gate, run in a fresh checkout of that commit with `lane.copy` and `lane.setup`, merges that exact commit, tags it, publishes its GitHub Release, removes the worktree and the branch, and reads CI on the default branch. A default branch that moved is merged in and the gate runs again. Whatever is red or refused stops the lane; CI not green after a merge ends the run. A run cut off after a merge is finished by the next (record 0007, §4.2).
+- `/slipway:auto [D<n> ...] [--max <lanes>]` shows the queue and starts `slipway auto` in the session's background once the operator says yes, then reports how it ended. Where a session cannot hold the run it gives the command for a terminal (§4.1).
+- `slipway forge merge --sha <sha>` merges that commit of the branch and no later one; under `forge: none` it refuses a default branch with commits that are not on origin, or that is not in that commit (§4.2).
+
+### Changed
+
+- The process template says what a lane run alone does differently: how far its plan lets it go, that its fix-forwards are reviewed once, and that a script, not a Claude session, proves and merges it. A repository already on the plugin takes this by superseding its own process record at a lane boundary (record 0006, §5.1).
+- The first line of a step's review comment ends in `; security: <m>`, the security reviewer's confirmed findings, when that reviewer ran, and the findings commit names each finding's reviewer (§4.4).
+
+### Fixed
+
+- Under `merge: squash`, `slipway forge merge` leaves `[skip ci]` and marks like it out of the message. The squash carried them from the lane's commits, so no CI ran on the default branch (§4.2).
+- Under `forge: none`, `slipway forge merge` takes its merge back when origin refuses the push. The merge stayed on the local default branch, which then could not be brought up to origin (§4.5).
+- `/slipway:build` runs a review that is still owed when every step is built. It stopped first, so a last step interrupted before its review was never reviewed (§4.4).
+
 ## 0.7.0 — 2026-12-26
 
 ### Added

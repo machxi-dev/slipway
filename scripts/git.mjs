@@ -14,8 +14,12 @@ export function repoRoot(cwd) {
   }
 }
 
-/** The git directory shared by every worktree of the repository (where the lock lives). */
-export const commonDir = (cwd) => path.resolve(cwd, gitOut(cwd, ['rev-parse', '--git-common-dir']));
+const commonDirs = new Map();
+/** The git directory shared by every worktree of the repository (where the lock lives). It never moves, so git is asked once. */
+export function commonDir(cwd) {
+  if (!commonDirs.has(cwd)) commonDirs.set(cwd, path.resolve(cwd, gitOut(cwd, ['rev-parse', '--git-common-dir'])));
+  return commonDirs.get(cwd);
+}
 
 /** The current branch's short name, or null on a detached HEAD. */
 export function currentBranch(cwd) {
@@ -38,25 +42,65 @@ const tryGit = (cwd, args) => {
 export const FETCH_TIMEOUT_MS = 15_000;
 
 /**
+ * The environment to read origin in, with never a prompt: not on the terminal, not from ssh (unless the repository sets
+ * its own ssh command), not from a credential manager's window. A read that would ask fails; a timeout ends one that hangs.
+ */
+export function quietEnv(cwd) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  if (!env.GIT_SSH_COMMAND && tryGit(cwd, ['config', 'core.sshCommand']) === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
+  return env;
+}
+
+const readFailure = (command, err) => new Error(`git ${command} origin: ${(err.stderr || (err.code === 'ETIMEDOUT' ? 'it took too long' : err.message)).trim()}`);
+
+/** The default branch as origin itself names it now, by its short name, or null when it names none. Throws when origin cannot be read. */
+export function remoteHead(cwd) {
+  let out;
+  try {
+    out = execFileSync('git', ['-c', 'credential.interactive=never', 'ls-remote', '--symref', 'origin', 'HEAD'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: quietEnv(cwd),
+      timeout: FETCH_TIMEOUT_MS,
+    });
+  } catch (err) {
+    throw readFailure('ls-remote', err);
+  }
+  return /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out)?.[1] ?? null;
+}
+
+/** Fetch every branch origin has, and drop the refs of those it no longer has. Throws when origin cannot be read. */
+export function fetchOrigin(cwd, timeout = 2 * 60_000) {
+  try {
+    execFileSync('git', ['-c', 'credential.interactive=never', 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: quietEnv(cwd),
+      timeout,
+    });
+  } catch (err) {
+    throw readFailure('fetch', err);
+  }
+}
+
+/**
  * The branches origin has, fetched first, as short names. None when there is no origin; when the fetch fails or
  * times out, as offline or where it would ask for a credential, the remote-tracking refs already here.
  */
 export function remoteBranches(cwd) {
   if (tryGit(cwd, ['remote', 'get-url', 'origin']) === null) return [];
-  // Never a prompt: not on the terminal, not from ssh (unless the repository sets its own ssh command), not from a
-  // credential manager's window. A fetch that would ask fails, and the timeout ends one that hangs regardless.
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
-  if (!env.GIT_SSH_COMMAND && tryGit(cwd, ['config', 'core.sshCommand']) === null) env.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes';
   try {
-    execFileSync('git', ['-c', 'credential.interactive=never', 'fetch', '-q', '--prune', 'origin', '+refs/heads/*:refs/remotes/origin/*'], {
-      cwd,
-      stdio: 'ignore',
-      env,
-      timeout: FETCH_TIMEOUT_MS,
-    });
+    fetchOrigin(cwd, FETCH_TIMEOUT_MS);
   } catch {
     // Read what is here.
   }
+  return originBranches(cwd);
+}
+
+/** The branches origin had when it was last fetched, as short names. */
+export function originBranches(cwd) {
   const prefix = 'refs/remotes/origin/';
   return (tryGit(cwd, ['for-each-ref', '--format=%(refname)', prefix]) ?? '')
     .split('\n')

@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { bumpVersion, readVersion } from './release.mjs';
+import { loadConfig } from './config.mjs';
+import { SHIPPED_HEADER, setRow, shippedLine } from './ledger.mjs';
+import { parsePlan } from './plan.mjs';
+import { bumpVersion, readVersion, shipProblems, tag, takenTags } from './release.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
 // This repository's own config (§9).
@@ -191,6 +194,110 @@ test('tag stops before making either tag when one exists', (t) => {
       assert.equal(git(origin, 'tag', '-l'), where === 'here' ? '' : taken, 'nothing is pushed');
     }
   }
+});
+
+test('a tag that a run cut off has made on the same commit counts as made, and one elsewhere does not', (t) => {
+  const { repo, origin, merge } = shippedRelease(t, { plugin: { name: 'shop-tools', version: '1.2.0' } });
+  const config = loadConfig(repo);
+  // The checkout has moved on: the version is read from the commit that merged.
+  writeFileSync(path.join(repo, 'package.json'), '{ "name": "shop", "version": "9.9.9" }\n');
+  const names = ['v1.2.0', 'shop-tools--v1.2.0'];
+  const finish = () => tag(repo, config, 3, { commit: merge, ref: merge, again: true });
+  assert.deepEqual(takenTags(repo, config, 3, merge), []);
+  git(repo, 'tag', '-a', '-m', 'x', 'v1.2.0', merge); // made here, not pushed
+  assert.deepEqual(takenTags(repo, config, 3, merge), ['v1.2.0']);
+  assert.deepEqual(finish().names, names);
+  assert.deepEqual(finish().names, names, 'and again, with both on origin');
+  for (const name of names) assert.equal(git(origin, 'rev-parse', `${name}^{commit}`), merge);
+  git(origin, 'tag', '-f', 'v1.2.0', `${merge}^1`);
+  assert.throws(finish, /tag v1\.2\.0 already exists on origin; a tag is never moved/);
+});
+
+test('a ship commit is one commit, of the ship’s own files, each version file with its version alone changed', (t) => {
+  const repo = tempRepo(t);
+  const write = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+      writeFileSync(path.join(repo, file), text);
+    }
+  };
+  const release = { versionFile: 'package.json', also: ['lib/x.toml'], tag: 'v{version}' };
+  const text = '# D3. Refunds\n\n- Status: in progress\n- Records: [0004](../adr/0004-x.md)\n- Release: minor\n\n## Steps\n';
+  const plan = parsePlan(text);
+  const row = (table, n) => setRow(table, { n, title: `Lane ${n}`, date: '2026-12-26', pr: '', link: `D${n}.md` }, SHIPPED_HEADER, shippedLine);
+  const shipped = row(`# Shipped\n\n${SHIPPED_HEADER}\n| --- | --- | --- | --- |\n`, 1);
+  const record = (status, more = '') => `# 1. X\n\n- Status: ${status}\n${more}\n## Decision\n\nX.\n`;
+  const supersedes = '- Supersedes: [0002](0002-w.md)\n';
+  write({
+    'slipway.config.json': JSON.stringify({ ...FIXTURE, docs: undefined, release }),
+    'package.json': '{ "version": "1.2.0" }\n',
+    'lib/x.toml': 'version = "1.2.0"\n',
+    'CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n- X.\n',
+    'docs/plan/D3.md': text,
+    'docs/plan/SHIPPED.md': shipped,
+    'docs/adr/0002-w.md': record('accepted'),
+    'docs/adr/0004-x.md': record('proposed', supersedes),
+    'docs/adr/0005-y.md': record('proposed'),
+    'src/a.txt': 'a\n',
+  });
+  const commit = (message) => {
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', message);
+    return git(repo, 'rev-parse', 'HEAD');
+  };
+  const base = commit('base');
+  const config = loadConfig(repo);
+  const good = {
+    'package.json': '{ "version": "1.3.0" }\n',
+    'lib/x.toml': 'version = "1.3.0"\n',
+    'CHANGELOG.md': '# Changelog\n\n## 1.3.0 — 2026-12-26\n\n- X.\n',
+    'docs/plan/D3.md': text.replace('in progress', 'shipped 2026-12-26'),
+    'docs/plan/SHIPPED.md': row(shipped, 3),
+    'docs/adr/0002-w.md': record('superseded by [0004](0004-x.md)'),
+    'docs/adr/0004-x.md': record('accepted', supersedes),
+  };
+  const problems = (files, before = () => {}) => {
+    git(repo, 'checkout', '-q', '-f', '--detach', base);
+    write({ ...good, ...files });
+    before();
+    return shipProblems(repo, config, { plan, base, head: commit('chore(ship): D3') });
+  };
+  assert.deepEqual(problems({}), []);
+  assert.deepEqual(problems({ 'src/a.txt': 'b\n' }), ['it changes src/a.txt, which is no file of a ship']);
+  assert.deepEqual(problems({ 'docs/adr/0005-y.md': 'z\n', 'docs/plan/D4.md': 'x\n', 'slipway.config.json': '{}' }).length, 3, 'a record it does not link, another plan, the config');
+  assert.deepEqual(problems({}, () => rmSync(path.join(repo, 'docs/adr/0004-x.md'))), ['it does more to docs/adr/0004-x.md than change its text']);
+  // A record it links, and one that supersedes, change by their Status and nothing else; one that is accepted already, not at all.
+  for (const [file, content] of [
+    ['docs/adr/0004-x.md', record('accepted', supersedes).replace('X.\n', 'Y.\n')],
+    ['docs/adr/0004-x.md', record('superseded by [0005](0005-y.md)', supersedes)],
+    ['docs/adr/0002-w.md', record('superseded by [0004](0004-x.md)').replace('X.\n', 'Y.\n')],
+    ['docs/adr/0002-w.md', record('rejected')],
+  ]) {
+    assert.deepEqual(problems({ [file]: content }), [`it does more to ${file} than change its Status as accepting a record does`]);
+  }
+  const linksOld = parsePlan(text.replace('[0004](../adr/0004-x.md)', '[0002](../adr/0002-w.md)'));
+  assert.deepEqual(shipProblems(repo, config, { plan: linksOld, base, head: git(repo, 'rev-parse', 'HEAD') }), ['docs/adr/0002-w.md', 'docs/adr/0004-x.md'].map((f) => `it changes ${f}, which is no file of a ship`));
+  // SHIPPED.md gains this lane's row: not another's, not none, and no other line of it changes.
+  for (const content of [row(row(shipped, 3), 9), row(shipped, 9), shipped, row(shipped, 3).replace('Lane 1', 'Lane one'), `${row(shipped, 3)}more\n`, '']) {
+    assert.deepEqual(problems({ 'docs/plan/SHIPPED.md': content }), ["docs/plan/SHIPPED.md is not what it was with one row more, D3's"], content);
+  }
+  assert.deepEqual(problems({ 'lib/x.toml': 'version = "1.3.0"\nrun = "x"\n' }), ['lib/x.toml is not what it was with version 1.2.0 made 1.3.0']);
+  // A larger bump than the plan's, and none.
+  assert.equal(problems({ 'package.json': '{ "version": "2.0.0" }\n' }).length, 1);
+  assert.equal(problems({ 'lib/x.toml': 'version = "1.2.0"\n' }).length, 1);
+  assert.deepEqual(problems({ 'CHANGELOG.md': '# Changelog\n' }), ['CHANGELOG.md has no "## 1.3.0" section']);
+  const two = problems({}, () => {
+    commit('one more');
+    write({ 'docs/plan/README.md': 'the table\n' });
+  });
+  assert.deepEqual(two, [`it is not one commit on ${base.slice(0, 12)}, which was proved`]);
+  // A file's mode is no text. Set in the index, so that it does not rest on the file system.
+  git(repo, 'checkout', '-q', '-f', '--detach', base);
+  write(good);
+  git(repo, 'add', '-A');
+  git(repo, 'update-index', '--chmod=+x', 'CHANGELOG.md');
+  git(repo, 'commit', '-q', '-m', 'ship');
+  assert.deepEqual(shipProblems(repo, config, { plan, base, head: git(repo, 'rev-parse', 'HEAD') }), ['it does more to CHANGELOG.md than change its text']);
 });
 
 test('tag leaves nothing behind when the second tag cannot be made', (t) => {
