@@ -21,7 +21,11 @@ const USAGE = `usage: slipway <verb> [args]
   run <name> [args...]   run a command named in slipway.config.json, from the repository root
   run                    list the command names
   run step-check [--base <ref>]
-                         the step check, handed the paths changed since the tree last proved green here
+                         the step check, handed the paths changed since the tree last proved green here; with none
+                         changed it runs nothing and says what proved the tree, and with only proof.documents
+                         changed it runs docs-check instead. With --base, or an argument for the command, the
+                         command always runs, and the run proves nothing for the next; so do check and gate,
+                         though a green check without arguments counts where both names have one command
   init [options]         make this repository ready (see /slipway:init)
       --check <cmd>      required for a new config: the command that proves the tree
       --step-check <cmd>, --gate <cmd>   default to --check

@@ -4,12 +4,18 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ## Unreleased
 
+### Added
+
+- `proof.documents` in `slipway.config.json`: globs for files the step check does not read, none by default. When every changed path matches one, `slipway run step-check` runs `slipway docs-check` in place of the command. A config that sets it needs this version: 0.8 refuses the key as unknown (record 0008, §14).
+
 ### Changed
 
+- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
 - Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
 
 ### Fixed
 
+- A step check with an extra argument or `--base` no longer records the whole tree as proved. It did, so the next one was told that nothing had changed. A record an earlier version wrote is ignored, so the first step check after the update runs against the merge base (record 0008, §14).
 - The tests of `slipway auto` that kill a runner wait, within a bound, until its session has ended too, so the next run no longer finds the runner's lock held for a moment.
 
 ## 0.8.0 — 2026-12-27

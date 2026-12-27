@@ -2,10 +2,11 @@
 // and spawn it through the platform's shell with the SLIPWAY_* variables (docs/design.md §3.3).
 import { spawn, spawnSync } from 'node:child_process';
 import { constants } from 'node:os';
+import path from 'node:path';
 import { laneFromBranch } from './config.mjs';
 import { currentBranch } from './git.mjs';
 import { HELD, acquire } from './lock.mjs';
-import { recordGreen, stepBase, writeChanged } from './proved.mjs';
+import { documentsOnly, recordGreen, stepBase, workingTree, writeChanged } from './proved.mjs';
 
 const SAFE_POSIX = /^[\w@%+=:,./-]+$/;
 const SAFE_WIN32 = /^[\w@+=:,./\\-]+$/;
@@ -63,8 +64,11 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     e.code = 'EUSAGE';
     throw e;
   }
-  // The step check is sized by the plugin: the paths changed since the last tree proved green here (§3.3).
-  let proved = null;
+  // The step check is sized by the plugin: the paths changed since the last tree proved green here (§3.3). An argument
+  // may make the command prove less than the tree, so only a run without one is skipped or records (record 0008).
+  const whole = args.length === 0;
+  let tree = null;
+  let documents = false;
   const env = slipwayEnv({ root, config, name, pluginRoot, branch });
   if (name === 'step-check') {
     let base;
@@ -74,14 +78,28 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
       base = args[i + 1];
       args = [...args.slice(0, i), ...args.slice(i + 2)];
     }
-    proved = stepBase(root, config, { base });
-    env.SLIPWAY_CHANGED_PATHS = writeChanged(root, proved.changed);
-    env.SLIPWAY_BASE = proved.base;
-    log(`slipway: step-check against ${proved.why}; ${proved.changed.length} changed path${proved.changed.length === 1 ? '' : 's'}`);
+    const against = stepBase(root, config, { base });
+    const { changed } = against;
+    const skipped = whole && against.recorded && changed.length === 0;
+    documents = whole && documentsOnly(config, changed);
+    const instead = skipped ? ', so nothing runs' : documents ? ', all in proof.documents, so slipway docs-check runs in place of the command' : '';
+    log(`slipway: step-check against ${against.why}; ${changed.length} changed path${changed.length === 1 ? '' : 's'}${instead}`);
+    if (skipped) return 0;
+    env.SLIPWAY_CHANGED_PATHS = writeChanged(root, changed);
+    env.SLIPWAY_BASE = against.base;
+    if (whole) tree = against.current;
+  } else if (name === 'check' && whole && config.commands.check === config.commands['step-check']) {
+    try {
+      tree = workingTree(root);
+    } catch (err) {
+      log(`slipway: this check will not count for the step check: ${err.message}`);
+    }
   }
-  const command = [config.commands[name], ...args.map((a) => quoteArg(a))].join(' ');
+  const command = documents
+    ? [process.execPath, path.join(pluginRoot, 'bin', 'slipway'), 'docs-check'].map((a) => quoteArg(a)).join(' ')
+    : [config.commands[name], ...args.map((a) => quoteArg(a))].join(' ');
   let release = () => {};
-  if (config.locks.tiers.includes(name)) {
+  if (config.locks.tiers.includes(name) && !documents) {
     release = await acquire(root, name, { timeoutMs: lockTimeoutMs, onWait: (m) => log(`slipway: ${m}`) });
     env[HELD] = release.token;
   }
@@ -106,7 +124,7 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
       });
     });
     // Only a green run moves the record, and it records the tree as it stood before the run (§14).
-    if (proved && code === 0) recordGreen(root, proved.current);
+    if (tree && code === 0) recordGreen(root, tree, name);
     return code;
   } finally {
     release();

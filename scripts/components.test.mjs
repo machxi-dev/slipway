@@ -367,6 +367,10 @@ test('build --fix builds no step and has its fix reviewed once', () => {
   assert.match(ship, /a `D<n> fix reviewed:` line for every `D<n> auto — …` commit; one without is owed its review: stop/);
 });
 
+test('the builder quotes the run that proved the tree where the step check ran nothing', () => {
+  assert.match(read('agents/step-builder.md'), /Step check: <its last lines, verbatim; if nothing ran, its line and the last lines of the run it names>/);
+});
+
 test("build's comment line counts the security reviewer's findings", () => {
   const comment = skillStep('build', 6);
   assert.match(comment, /`D<n>\.<k> reviewed: clean` or `D<n>\.<k> reviewed: <m> findings, fixed in <hash>`, ending in `; security: <m>` when `slipway:security-reviewer` ran, `<m>` its own confirmed findings, 0 when none/);

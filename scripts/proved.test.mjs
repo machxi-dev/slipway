@@ -4,18 +4,21 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { acquire } from './lock.mjs';
 import { git, slipway, tempRepo } from './testing.mjs';
 
-// changed.mjs prints the base line's facts and the changed paths, then exits with STEP_EXIT.
+// changed.mjs prints the command it runs as, its arguments and the changed paths, then exits with STEP_EXIT.
 const CHANGED = `import { readFileSync } from 'node:fs';
-const paths = readFileSync(process.env.SLIPWAY_CHANGED_PATHS, 'utf8').split('\\n').filter(Boolean);
+console.log(['RAN', process.env.SLIPWAY_COMMAND, ...process.argv.slice(2)].join(' '));
+const file = process.env.SLIPWAY_CHANGED_PATHS;
+const paths = file ? readFileSync(file, 'utf8').split('\\n').filter(Boolean) : [];
 console.log('CHANGED ' + JSON.stringify(paths.sort()));
 process.exit(Number(process.env.STEP_EXIT ?? 0));
 `;
 
-function lane(t) {
+function lane(t, commands = {}) {
   const origin = tempRepo(t, 'origin');
-  writeFileSync(path.join(origin, 'slipway.config.json'), JSON.stringify({ version: 1, tagPrefix: 'x', commands: { check: 'c', 'step-check': 'node changed.mjs', gate: 'g' } }));
+  writeFileSync(path.join(origin, 'slipway.config.json'), JSON.stringify({ version: 1, tagPrefix: 'x', commands: { check: 'c', 'step-check': 'node changed.mjs', gate: 'g', ...commands } }));
   writeFileSync(path.join(origin, 'changed.mjs'), CHANGED);
   writeFileSync(path.join(origin, '.gitignore'), 'build/\n');
   git(origin, 'add', '-A');
@@ -62,8 +65,169 @@ test('a green run is recorded; the next runs against it, and a red run records n
   write(repo, 'c.txt');
   r = run(repo);
   assert.deepEqual(r.changed, ['b.txt', 'c.txt'], 'the red run moved nothing');
+  r = run(repo, ['--base', 'HEAD']);
+  assert.deepEqual(r.changed, ['a.txt', 'b.txt', 'c.txt']);
   r = run(repo);
+  assert.match(r.why, /; 0 changed paths, /);
+});
+
+/** The commands changed.mjs ran as, with their arguments. */
+const ran = (r) => [...r.stdout.matchAll(/^RAN (.*)$/gm)].map((m) => m[1].trim());
+
+test('a step check with nothing changed runs nothing and says what proved it', (t) => {
+  const repo = lane(t);
+  // No green run is recorded yet, so a lane with no change of its own is not proved.
+  assert.deepEqual(ran(run(repo)), ['step-check']);
+  write(repo, 'a.txt');
+  assert.deepEqual(ran(run(repo)), ['step-check']);
+  const said = /^slipway: step-check against the tree proved green at \d{4}-\d\d-\d\dT[\d:.]+Z on [0-9a-f]{12} by slipway run step-check; 0 changed paths, so nothing runs\n$/;
+  // STEP_EXIT would fail the command, were it run.
+  let r = run(repo, [], { STEP_EXIT: '1' });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, said);
+  // The commit of the same files is the same tree.
+  git(repo, 'add', 'a.txt');
+  git(repo, 'commit', '-q', '-m', 'a');
+  r = run(repo);
+  assert.deepEqual(ran(r), []);
+  assert.match(r.stderr, said);
+  write(repo, 'a.txt', 'y\n');
+  assert.deepEqual(run(repo).changed, ['a.txt']);
+});
+
+test('a step check with extra arguments records nothing', (t) => {
+  const repo = lane(t);
+  write(repo, 'a.txt');
+  assert.deepEqual(ran(run(repo, ['one.test'])), ['step-check one.test']);
+  let r = run(repo);
+  assert.match(r.why, /^the merge base with origin\/main/);
+  assert.deepEqual(r.changed, ['a.txt']);
+  write(repo, 'b.txt');
+  assert.equal(run(repo, ['one.test']).code, 0);
+  r = run(repo);
+  assert.deepEqual(r.changed, ['b.txt'], 'the record is still the whole run before it');
+  // On a proved tree too, the argument reaches the command.
+  assert.deepEqual(ran(run(repo, ['one.test'])), ['step-check one.test']);
+});
+
+test('a step check with --base records nothing', (t) => {
+  const repo = lane(t);
+  write(repo, 'a.txt');
+  assert.deepEqual(ran(run(repo, ['--base', 'HEAD'])), ['step-check']);
+  let r = run(repo);
+  assert.match(r.why, /^the merge base with origin\/main/);
+  assert.deepEqual(r.changed, ['a.txt']);
+  git(repo, 'add', 'a.txt');
+  git(repo, 'commit', '-q', '-m', 'a');
+  r = run(repo, ['--base', 'HEAD']);
+  assert.deepEqual(ran(r), ['step-check'], 'it runs on a proved tree with nothing changed');
   assert.deepEqual(r.changed, []);
+});
+
+test('a green check counts for the step check when both are one command', (t) => {
+  const repo = lane(t, { check: 'node changed.mjs' });
+  write(repo, 'a.txt');
+  assert.equal(slipway(repo, ['run', 'check'], { env: { STEP_EXIT: '1' } }).code, 1);
+  assert.equal(slipway(repo, ['run', 'check', 'one.test']).code, 0);
+  assert.deepEqual(run(repo, [], { STEP_EXIT: '1' }).changed, ['a.txt'], 'neither a red check nor one with an argument counts');
+  assert.equal(slipway(repo, ['run', 'check']).code, 0);
+  const r = run(repo);
+  assert.equal(r.code, 0);
+  assert.deepEqual(ran(r), []);
+  assert.match(r.why, /^the tree proved green at \S+ on [0-9a-f]{12} by slipway run check; 0 changed paths, so nothing runs$/);
+  write(repo, 'b.txt');
+  assert.deepEqual(run(repo).changed, ['b.txt']);
+});
+
+test('a green check of another command does not count for the step check', (t) => {
+  const repo = lane(t, { check: 'node changed.mjs fast', gate: 'node changed.mjs' });
+  write(repo, 'a.txt');
+  assert.equal(slipway(repo, ['run', 'check']).code, 0);
+  assert.equal(slipway(repo, ['run', 'gate']).code, 0);
+  const r = run(repo);
+  assert.match(r.why, /^the merge base with origin\/main/);
+  assert.deepEqual(r.changed, ['a.txt']);
+});
+
+test('check and gate always run', (t) => {
+  const repo = lane(t, { check: 'node changed.mjs', gate: 'node changed.mjs' });
+  write(repo, 'a.txt');
+  assert.equal(run(repo).code, 0);
+  assert.deepEqual(ran(run(repo)), [], 'the tree is proved');
+  for (const name of ['check', 'gate', 'check', 'gate']) assert.deepEqual(ran(slipway(repo, ['run', name])), [name]);
+});
+
+test('a record that does not name its command is ignored: it may be of a run with arguments', (t) => {
+  const repo = lane(t);
+  write(repo, 'a.txt');
+  assert.equal(run(repo).code, 0);
+  const file = path.join(repo, '.git', 'slipway', 'proved.json');
+  const { by, ...old } = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(by, 'step-check');
+  writeFileSync(file, JSON.stringify(old));
+  const r = run(repo);
+  assert.match(r.why, /^the merge base with origin\/main/);
+  assert.deepEqual(r.changed, ['a.txt']);
+});
+
+test('a change to documents alone runs docs-check where proof.documents names them', async (t) => {
+  const repo = lane(t);
+  const init = slipway(repo, ['init']);
+  assert.equal(init.code, 0, init.stderr);
+  const configFile = path.join(repo, 'slipway.config.json');
+  const config = JSON.parse(readFileSync(configFile, 'utf8'));
+  assert.equal(slipway(repo, ['digest']).code, 0);
+  mkdirSync(path.join(repo, 'guide'));
+  assert.equal(run(repo).code, 0);
+  write(repo, 'docs/note.md');
+  assert.deepEqual(run(repo).changed, ['docs/note.md'], 'nothing is a document by default');
+
+  writeFileSync(configFile, JSON.stringify({ ...config, locks: { tiers: ['step-check'] }, proof: { documents: ['docs/**', 'guide'] } }));
+  assert.deepEqual(run(repo).changed, ['slipway.config.json']);
+  write(repo, 'docs/note.md', 'changed\n');
+  write(repo, 'guide/start.md');
+  // The lock is the command's: docs-check does not wait for it.
+  const release = await acquire(repo, 'another run');
+  t.after(release);
+  let r = run(repo, [], { STEP_EXIT: '1', SLIPWAY_LOCK_TIMEOUT: '0' });
+  release();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.why, /; 2 changed paths, all in proof\.documents, so slipway docs-check runs in place of the command$/);
+  assert.deepEqual(ran(r), []);
+  assert.match(r.stdout, /^docs-check: ok /);
+  r = run(repo);
+  assert.match(r.why, /by slipway run step-check; 0 changed paths, so nothing runs$/, 'a green docs-check records the tree');
+
+  // A red one is the step check's, and records nothing.
+  const ledger = readFileSync(path.join(repo, 'docs/plan/README.md'), 'utf8');
+  write(repo, 'docs/plan/README.md', ledger.replace(/^Tags: .*$/m, ''));
+  for (let i = 0; i < 2; i++) {
+    r = run(repo);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /docs-check: 1 problem$/m);
+  }
+  write(repo, 'docs/plan/README.md', ledger);
+
+  // An argument or --base asks for the command itself, and one path outside the list needs it.
+  write(repo, 'docs/note.md', 'again\n');
+  assert.deepEqual(ran(run(repo, ['one.test'])), ['step-check one.test']);
+  assert.deepEqual(ran(run(repo, ['--base', 'HEAD'])), ['step-check']);
+  write(repo, 'guide.mjs');
+  r = run(repo);
+  assert.deepEqual(ran(r), ['step-check']);
+  assert.deepEqual(r.changed, ['docs/note.md', 'guide.mjs']);
+});
+
+test('with proof.documents and no change at all, a tree no run proved here is still checked', (t) => {
+  const repo = lane(t);
+  const configFile = path.join(repo, 'slipway.config.json');
+  writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), proof: { documents: ['**'] } }));
+  git(repo, 'commit', '-q', '-am', 'documents');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  const r = run(repo);
+  assert.match(r.why, /^the merge base with origin\/main .*; 0 changed paths$/);
+  assert.deepEqual(ran(r), ['step-check']);
 });
 
 test('a record on rewritten history is ignored, and --base overrides', (t) => {

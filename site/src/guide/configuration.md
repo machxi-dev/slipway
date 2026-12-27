@@ -56,7 +56,7 @@ Required. Each entry is a name — lower-case letters, digits and hyphens — an
 | Name | What it proves |
 | --- | --- |
 | `check` | The fast inner loop a builder runs while working. |
-| `step-check` | What proves a step before its commit. It receives the paths changed since the tree last proved green in that worktree, in the file `SLIPWAY_CHANGED_PATHS` names, with `SLIPWAY_BASE` beside it. It may simply equal `check`. |
+| `step-check` | What proves a step before its commit. It receives the paths changed since the tree last proved green in that worktree, in the file `SLIPWAY_CHANGED_PATHS` names, with `SLIPWAY_BASE` beside it. It may simply equal `check`; a green `check` then counts for it. See [`proof`](#proof) for when it runs nothing. |
 | `gate` | The whole tree, before a ship. Often the CI job's commands joined with `&&`. |
 
 Two more are read when present: `format`, run over every generated file before it is compared byte for byte, and any name you list under `locks`. Any other name is yours to run with `slipway run <name>`.
@@ -66,6 +66,16 @@ Two more are read when present: `format`, run over every generated file before i
 | Key | Default | What it is |
 | --- | --- | --- |
 | `locks.tiers` | `[]` | Commands that take one lock across every worktree of the clone, so two lanes never run the heavy ones at once. Each must be a name under `commands`. |
+
+### `proof`
+
+Optional. A green `slipway run step-check` records the tree it proved, in the worktree's git directory. So does a green `slipway run check` where `check` and `step-check` are the same text, so do not give both names one command that behaves differently by `SLIPWAY_COMMAND`. While no path has changed since, `slipway run step-check` runs nothing, says which run proved the tree and when, and exits 0.
+
+A run with an extra argument, or with `--base <ref>`, may prove less than the tree: it always runs and records nothing. `check` and `gate` always run too. Use one of these to run again after a change git does not show, such as an ignored `.env` or an installed package; `slipway run step-check --base <ref>` hands the command the paths changed since that ref.
+
+| Key | Default | What it is |
+| --- | --- | --- |
+| `proof.documents` | `[]` | Globs relative to the repository, with forward slashes, such as `"docs/**"`, for files your step check does not read. When every changed path matches one, `slipway run step-check` runs `slipway docs-check` in place of your command, and a green one records the tree. If your tests read some of your documents, list only the folders they do not read. Only `**`, `*` and `?` are wildcards; braces are refused. An entry without a wildcard is a file, or a folder with all it holds. Letter case counts. Needs Slipway 0.9.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
 
 ### `ci`
 
