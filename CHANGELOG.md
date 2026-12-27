@@ -2,6 +2,16 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## Unreleased
+
+### Changed
+
+- Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
+
+### Fixed
+
+- The tests of `slipway auto` that kill a runner wait, within a bound, until its session has ended too, so the next run no longer finds the runner's lock held for a moment.
+
 ## 0.8.0 — 2026-12-27
 
 ### Added
