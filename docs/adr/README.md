@@ -11,3 +11,4 @@ Decisions that would be expensive to reverse, one file each, named `<number>-<sl
 | [0005](0005-a-lane-runs-alone-only-as-far-as-its-plan-says.md) | A lane runs alone only as far as its plan says | accepted |
 | [0006](0006-the-process.md) | The process | accepted |
 | [0007](0007-the-slipway-auto-runner.md) | The slipway auto runner | accepted |
+| [0008](0008-what-counts-as-a-step-check-s-proof.md) | What counts as a step check's proof | proposed |
