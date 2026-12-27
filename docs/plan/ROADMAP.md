@@ -9,6 +9,7 @@ The build plan: tracks, what each deliverable needs, the order, the candidates, 
 - **Context** — what a session loads and what enforces the process, checked against Claude Code's own guidance (2026-12-21). D7.
 - **Docs alignment** — where Slipway leans on behaviour Claude Code's docs contradict, or leaves a documented mechanism unused (review of 2026-12-23). D8.
 - **Autonomous queue** — several scoped deliverables delivered one after another without the operator, who hears of a lane that needs them (design agreed 2026-12-25). D9, D10, D11.
+- **Speed** — less time per lane at the same quality, from two reviews of real lanes (agreed 2026-12-27). D12, D13, D14, in that order and before D11.
 
 ## Planned
 
@@ -23,6 +24,34 @@ What slipway auto has not yet met in a real session, and the notices that read w
 - Weigh a known gap: a session whose runner was killed can still alter the runner's log.
 
 Needs: D10.
+
+### D12 — Stop repeating checks, and record what each command takes
+
+A step check that already passed on the same files is not run again, every command's duration is logged, and Slipway's own test suite takes less time.
+
+- A step check given extra arguments must not record the whole tree as green: today `slipway run step-check one.test` does.
+- A green `check` counts for `step-check` when both are the same command.
+- An interrupted ship finds the green gate of its commit, as `slipway auto` already does.
+- The `auto*` test files hold most of the suite's time; Node runs the files side by side, and the tests in one file one by one.
+
+Needs: nothing. Records: none expected.
+
+### D13 — Test each step for what it changes, and pass findings on
+
+Builders run only the tests their step reaches, the full suite waits for the gate, and a finding that keeps coming back reaches later builders.
+
+- Reviewers launched together are told what the others cover, and the builder reads a CI run that was still going once more before it commits.
+
+Needs: D12, whose changes to the ship skill it builds on. Records: none expected.
+
+### D14 — CI by flag, and a lane environment that is started and removed
+
+CI is set per project or by a flag per deliverable, and a repository can name commands that start and remove a lane's environment.
+
+- The flag writes the plan's `CI:` line, so a resumed session and `slipway auto` read the same value.
+- Services such as a database server may be shared between lanes; the app under test runs from the lane's own worktree.
+
+Needs: D13, which changes the same skills. Records: a new one on a lane's environment and the CI flag.
 
 ## Candidates
 
