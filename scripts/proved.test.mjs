@@ -280,6 +280,43 @@ test('a change to documents alone runs docs-check where proof.documents names th
   assert.deepEqual(r.changed, ['docs/note.md', 'guide.mjs']);
 });
 
+test('docs-check stands in only for a tree already proved: with no record, or one a red run dropped, the command runs', { timeout: 60_000 }, async (t) => {
+  const repo = lane(t);
+  const init = slipway(repo, ['init']);
+  assert.equal(init.code, 0, init.stderr);
+  assert.equal(slipway(repo, ['digest']).code, 0);
+  const configFile = path.join(repo, 'slipway.config.json');
+  writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), locks: { tiers: ['step-check'] }, proof: { documents: ['docs/**'] } }));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'documents');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+
+  // No run proved a tree here: a red command records nothing, so the next one is the command again, under its lock.
+  write(repo, 'docs/note.md');
+  let r = run(repo, [], { STEP_EXIT: '1' });
+  assert.equal(r.code, 1);
+  assert.match(r.why, /^the merge base with origin\/main .*; 1 changed path$/);
+  assert.deepEqual(ran(r), ['step-check']);
+  const waited = await changedInTheWait(t, repo, 'step-check', () => write(repo, 'docs/more.md'));
+  assert.deepEqual(ran(waited), ['step-check']);
+  assert.match(waited.stdout, /^CHANGED \["docs\/more\.md","docs\/note\.md"\]$/m);
+
+  // That green one recorded the tree, so docs-check is enough for a further change to documents alone.
+  write(repo, 'docs/note.md', 'changed\n');
+  r = run(repo, [], { STEP_EXIT: '1' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.why, /^the tree proved green at .*; 1 changed path, all in proof\.documents, so slipway docs-check runs in place of the command$/);
+  assert.deepEqual(ran(r), []);
+
+  // A red run on the recorded tree drops the record, and with it what docs-check could stand on.
+  assert.equal(run(repo, ['--base', 'HEAD'], { STEP_EXIT: '1' }).code, 1);
+  write(repo, 'docs/note.md', 'again\n');
+  r = run(repo);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.why, /^the merge base with origin\/main .*; 2 changed paths$/);
+  assert.deepEqual(ran(r), ['step-check']);
+});
+
 test('with proof.documents and no change at all, a tree no run proved here is still checked', (t) => {
   const repo = lane(t);
   const configFile = path.join(repo, 'slipway.config.json');

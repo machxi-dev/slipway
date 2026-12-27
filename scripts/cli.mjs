@@ -24,9 +24,10 @@ const USAGE = `usage: slipway <verb> [args]
   run step-check [--base <ref>]
                          the step check, handed the paths changed since the tree last proved green here; with none
                          changed it runs nothing and says what proved the tree, and with only proof.documents
-                         changed it runs docs-check instead. With --base, or an argument for the command, the
-                         command always runs, and the run proves nothing for the next; so do check and gate,
-                         though a green check without arguments counts where both names have one command
+                         changed since that tree it runs docs-check instead. With no tree proved here, --base, or
+                         an argument for the command, the command always runs; with the last two it proves
+                         nothing for the next. So do check and gate, though a green check without arguments
+                         counts where both names have one command
   run --last-green gate  runs nothing: print when the gate was green on the commit checked out, with nothing changed
                          beside it, and exit 0; with no such run in this machine's log, exit 1, and so in a lane
                          that is to-merge, or on a branch that is no lane's

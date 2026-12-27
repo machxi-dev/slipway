@@ -75,7 +75,7 @@ A run with an extra argument, or with `--base <ref>`, may prove less than the tr
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `proof.documents` | `[]` | Globs relative to the repository, with forward slashes, such as `"docs/**"`, for files your step check does not read. When every changed path matches one, `slipway run step-check` runs `slipway docs-check` in place of your command, and a green one records the tree. If your tests read some of your documents, list only the folders they do not read. Only `**`, `*` and `?` are wildcards; braces are refused. An entry without a wildcard is a file, or a folder with all it holds. Letter case counts. Needs Slipway 0.9.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
+| `proof.documents` | `[]` | Globs relative to the repository, with forward slashes, such as `"docs/**"`, for files your step check does not read. When every path changed since the recorded tree matches one, `slipway run step-check` runs `slipway docs-check` in place of your command, and a green one records the tree. With no tree recorded in this worktree, or after its record was dropped, your command runs. If your tests read some of your documents, list only the folders they do not read. Only `**`, `*` and `?` are wildcards; braces are refused. An entry without a wildcard is a file, or a folder with all it holds. Letter case counts. Needs Slipway 0.9.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
 
 ### `ci`
 

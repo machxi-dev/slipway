@@ -86,8 +86,10 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
       args = [...args.slice(0, i), ...args.slice(i + 2)];
     }
     against = stepBase(root, config, { base });
-    const skipped = whole && against.recorded && against.changed.length === 0;
-    documents = whole && documentsOnly(config, against.changed);
+    // Both need a tree the command proved here. Neither waits for the lock, so what is decided here is what runs.
+    const proved = whole && against.recorded;
+    const skipped = proved && against.changed.length === 0;
+    documents = proved && documentsOnly(config, against.changed);
     say(skipped ? ', so nothing runs' : documents ? ', all in proof.documents, so slipway docs-check runs in place of the command' : '');
     if (skipped) {
       timed.skip();

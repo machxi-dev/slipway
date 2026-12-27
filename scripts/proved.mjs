@@ -101,8 +101,9 @@ export function stepBase(root, config, { base } = {}) {
 }
 
 /**
- * Whether every changed path is one `proof.documents` names, so that docs-check proves the change (record 0008). An
- * entry without a wildcard is a file, or a folder with all it holds. No path changed is no change to documents.
+ * Whether every changed path is one `proof.documents` names, so that docs-check proves the change where the
+ * tree before it is proved (record 0008). An entry without a wildcard is a file, or a folder with all it holds. No path
+ * changed is no change to documents.
  */
 export function documentsOnly(config, changed) {
   const named = (file) => config.proof.documents.some((g) => matches(g, file) || (!isGlob(g) && file.startsWith(`${g}/`)));

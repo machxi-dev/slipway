@@ -6,7 +6,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ### Added
 
-- `proof.documents` in `slipway.config.json`: globs for files the step check does not read, none by default. When every changed path matches one, `slipway run step-check` runs `slipway docs-check` in place of the command. A config that sets it needs this version: 0.8 refuses the key as unknown (record 0008, §14).
+- `proof.documents` in `slipway.config.json`: globs for files the step check does not read, none by default. When every path changed since the tree last proved green in the worktree matches one, `slipway run step-check` runs `slipway docs-check` in place of the command; with no such tree the command runs. A config that sets it needs this version: 0.8 refuses the key as unknown (record 0008, §14).
 - Every `slipway run` is logged on this machine, in the git common directory: the command, the commit, how long it waited for the lock, how long it ran and how it ended. `slipway report D<n> --times` totals it for each step of a lane, beside the building time the steps' commits give, also after the lane's worktree is removed. The command's arguments are kept, without the secrets that can be told by name (§14).
 - `slipway run --last-green gate` runs nothing: it prints when the gate was green on the commit checked out, with a clean tree, and exits 0, or exits 1 where there is no such run. In a `to-merge` lane it always exits 1, since a session nobody watched makes that lane's ship commit and could write to the log (§14).
 
