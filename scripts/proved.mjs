@@ -42,9 +42,26 @@ function readRecord(root) {
   }
 }
 
-/** Take the record away when it is of `tree`: a red run on that tree says it is not proved after all (record 0008). */
-export function dropRecord(root, tree) {
-  if (readRecord(root)?.tree === tree) rmSync(recordFile(root), { force: true });
+/** The repository-relative paths that differ between two trees, as a git result with `changed` beside it. */
+function treeDiff(root, from, to) {
+  const r = git(root, ['diff', '--name-only', '--no-renames', '-z', from, to]);
+  return { ...r, changed: r.out.split('\0').filter(Boolean) };
+}
+
+/**
+ * Take the record away after a red run on `tree`: when it is of that tree, which is not proved after all, and, given the
+ * `config`, when only documents differ between the two, since the command does not read those (record 0008). A red
+ * docs-check gives no config: it says nothing of the recorded tree.
+ */
+export function dropRecord(root, tree, config = null) {
+  const recorded = readRecord(root)?.tree;
+  if (!recorded) return;
+  // A recorded tree git no longer has cannot be compared, and is not usable either.
+  const sameToTheCommand = () => {
+    const diff = treeDiff(root, recorded, tree);
+    return diff.ok && documentsOnly(config, diff.changed);
+  };
+  if (recorded === tree || (config && sameToTheCommand())) rmSync(recordFile(root), { force: true });
 }
 
 /**
@@ -95,9 +112,9 @@ export function stepBase(root, config, { base } = {}) {
       }
     }
   }
-  const diff = must(root, ['diff', '--name-only', '--no-renames', '-z', tree, current]);
-  const changed = diff.split('\0').filter(Boolean);
-  return { base: tree, why, current, changed, recorded };
+  const diff = treeDiff(root, tree, current);
+  if (!diff.ok) throw new Error(`git diff ${tree} ${current}: ${diff.err}`);
+  return { base: tree, why, current, changed: diff.changed, recorded };
 }
 
 /**

@@ -13,7 +13,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Changed
 
 - `/slipway:ship` asks for that green gate before it runs one, so a ship that was cut off does not prove the same commit twice, and its comment holds the lane's times (§4.5).
-- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. When either then fails on that same tree, the next step check runs. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
+- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. When either then fails on that same tree, or on one that differs from it only in `proof.documents`, the next step check runs the command. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
 - Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
 
 ### Fixed

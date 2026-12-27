@@ -280,8 +280,9 @@ test('a change to documents alone runs docs-check where proof.documents names th
   assert.deepEqual(r.changed, ['docs/note.md', 'guide.mjs']);
 });
 
-test('docs-check stands in only for a tree already proved: with no record, or one a red run dropped, the command runs', { timeout: 60_000 }, async (t) => {
-  const repo = lane(t);
+/** A lane whose docs-check is green and whose config, on the default branch too, names docs/** as documents. */
+function documentsLane(t, commands) {
+  const repo = lane(t, commands);
   const init = slipway(repo, ['init']);
   assert.equal(init.code, 0, init.stderr);
   assert.equal(slipway(repo, ['digest']).code, 0);
@@ -290,6 +291,51 @@ test('docs-check stands in only for a tree already proved: with no record, or on
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'documents');
   git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  return repo;
+}
+
+test('a red run on a tree that differs from the recorded one in documents alone takes the record away', (t) => {
+  const repo = documentsLane(t, { check: 'node changed.mjs' });
+  const red = { env: { STEP_EXIT: '1' } };
+  for (const args of [['check'], ['step-check', '--base', 'HEAD']]) {
+    write(repo, 'a.txt', `${args[0]}\n`);
+    assert.deepEqual(ran(run(repo)), ['step-check'], 'the tree is proved by the command');
+    write(repo, 'docs/note.md', `${args[0]}\n`);
+    assert.equal(slipway(repo, ['run', ...args], red).code, 1);
+    const r = run(repo);
+    assert.deepEqual(ran(r), ['step-check'], args.join(' '));
+    assert.match(r.why, /^the merge base with origin\/main/);
+  }
+});
+
+test('a red docs-check leaves the record, and so does a red run where another path differs too', (t) => {
+  const repo = documentsLane(t, { check: 'node changed.mjs' });
+  const red = { env: { STEP_EXIT: '1' } };
+  assert.deepEqual(ran(run(repo)), ['step-check']);
+  const file = path.join(repo, '.git', 'slipway', 'proved.json');
+  const record = readFileSync(file, 'utf8');
+
+  const ledger = readFileSync(path.join(repo, 'docs/plan/README.md'), 'utf8');
+  write(repo, 'docs/plan/README.md', ledger.replace(/^Tags: .*$/m, ''));
+  let r = run(repo);
+  assert.equal(r.code, 1);
+  assert.deepEqual(ran(r), []);
+  assert.match(r.stderr, /docs-check: 1 problem$/m);
+  assert.equal(readFileSync(file, 'utf8'), record, 'a red docs-check');
+  write(repo, 'docs/plan/README.md', ledger);
+
+  write(repo, 'docs/note.md');
+  write(repo, 'a.txt');
+  for (const args of [['check'], ['step-check', '--base', 'HEAD'], ['step-check']]) {
+    r = slipway(repo, ['run', ...args], red);
+    assert.equal(r.code, 1);
+    assert.deepEqual(ran(r), [args[0]]);
+    assert.equal(readFileSync(file, 'utf8'), record, args.join(' '));
+  }
+});
+
+test('docs-check stands in only for a tree already proved: with no record, or one a red run dropped, the command runs', { timeout: 60_000 }, async (t) => {
+  const repo = documentsLane(t);
 
   // No run proved a tree here: a red command records nothing, so the next one is the command again, under its lock.
   write(repo, 'docs/note.md');

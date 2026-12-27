@@ -145,9 +145,10 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
         resolve(code ?? 128 + (constants.signals[signal] ?? 0));
       });
     }));
-    // A green run records the tree as it stood before the run; a red one on the recorded tree takes its record away (§14).
+    // A green run records the tree as it stood before the run; a red one takes the record away when it ran on the recorded
+    // tree or, where it was the command and not docs-check, on one that differs from it in documents alone (§14).
     if (tree && proves) {
-      if (code !== 0) dropRecord(root, tree);
+      if (code !== 0) dropRecord(root, tree, documents ? null : config);
       else if (whole) recordGreen(root, tree, name);
     }
     return code;
