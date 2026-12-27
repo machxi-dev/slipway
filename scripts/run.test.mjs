@@ -2,8 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { acquire } from './lock.mjs';
 import { quoteArg } from './run.mjs';
-import { PLUGIN_ROOT, git, slipway, tempRepo } from './testing.mjs';
+import { BIN, PLUGIN_ROOT, git, slipway, tempRepo } from './testing.mjs';
 
 // probe.mjs records its cwd, arguments and SLIPWAY_* environment, then exits with PROBE_EXIT.
 const PROBE = `import { writeFileSync } from 'node:fs';
@@ -117,6 +120,68 @@ test('usage problems exit 2 with a plain message', (t) => {
   r = slipway(path.dirname(repo), ['run', 'check']);
   assert.equal(r.code, 2);
   assert.match(r.stderr, /not inside a git repository/);
+});
+
+test('every run is logged with its name, duration, wait for the lock and exit code', { timeout: 60_000 }, async (t) => {
+  const { repo, env } = setup(t, { slow: 'node slow.mjs' });
+  const configFile = path.join(repo, 'slipway.config.json');
+  writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), locks: { tiers: ['slow'] } }));
+  writeFileSync(path.join(repo, 'slow.mjs'), 'setTimeout(() => process.exit(3), 400);\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'base');
+  git(repo, 'checkout', '-q', '-b', 'lane/D45');
+  const commit = git(repo, 'rev-parse', 'HEAD');
+  const same = { lane: 45, branch: 'lane/D45', commit, clean: true, cleanAfter: true };
+
+  const release = await acquire(repo, 'another run');
+  t.after(release);
+  assert.equal(slipway(repo, ['run', 'slow'], { env: { SLIPWAY_LOCK_TIMEOUT: '0' } }).code, 1);
+  const child = spawn(process.execPath, [BIN, 'run', 'slow', '--fast'], { cwd: repo });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const ended = new Promise((resolve) => child.on('close', resolve));
+  while (!stderr.includes('waiting for the lock')) {
+    assert.equal(child.exitCode, null, stderr);
+    await sleep(20);
+  }
+  await sleep(300);
+  release();
+  assert.equal(await ended, 3, stderr);
+  assert.equal(slipway(repo, ['run', 'step-check'], { env }).code, 0);
+  assert.equal(slipway(repo, ['run', 'step-check'], { env }).code, 0);
+  writeFileSync(path.join(repo, 'more.txt'), 'x');
+  assert.equal(slipway(repo, ['run', 'check'], { env }).code, 0);
+  assert.equal(slipway(repo, ['run', 'nope'], { env }).code, 2);
+
+  const text = readFileSync(path.join(repo, '.git', 'slipway', 'runs.jsonl'), 'utf8');
+  const runs = text.trimEnd().split('\n').map((l) => JSON.parse(l));
+  assert.equal(runs.length, 5, 'one line each, and none for a name that is no command');
+  const rest = runs.map(({ at, waited, ms, ...e }) => {
+    assert.match(at, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+    return e;
+  });
+  assert.deepEqual(rest, [
+    { name: 'slow', args: [], code: null, skipped: false, lane: 45, branch: 'lane/D45', commit: null, clean: false, cleanAfter: false },
+    { name: 'slow', args: ['--fast'], code: 3, skipped: false, ...same },
+    { name: 'step-check', args: [], code: 0, skipped: false, ...same },
+    { name: 'step-check', args: [], code: 0, skipped: true, ...same },
+    { name: 'check', args: [], code: 0, skipped: false, ...same, clean: false, cleanAfter: false },
+  ]);
+  assert.ok(runs[1].waited >= 290, `it waited ${runs[1].waited} ms`);
+  assert.ok(runs[1].ms >= 390, `it ran ${runs[1].ms} ms`);
+  assert.equal(runs[2].waited, 0, 'it is under no lock');
+  assert.equal(runs[3].ms, 0);
+});
+
+test('a log that cannot be written does not fail the command', (t) => {
+  const { repo, out, env } = setup(t);
+  mkdirSync(path.join(repo, '.git', 'slipway', 'runs.jsonl'), { recursive: true });
+  let r = slipway(repo, ['run', 'gate'], { env });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(probed(out).args, ['gate']);
+  assert.match(r.stderr, /^slipway: warning: this run is not in the log of runs: .+$/m);
+  r = slipway(repo, ['run', 'gate'], { env: { ...env, PROBE_EXIT: '3' } });
+  assert.equal(r.code, 3, "the exit code is still the command's");
 });
 
 test('config prints the normalized config; version prints the plugin version', (t) => {

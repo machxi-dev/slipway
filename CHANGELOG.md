@@ -7,9 +7,12 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Added
 
 - `proof.documents` in `slipway.config.json`: globs for files the step check does not read, none by default. When every changed path matches one, `slipway run step-check` runs `slipway docs-check` in place of the command. A config that sets it needs this version: 0.8 refuses the key as unknown (record 0008, §14).
+- Every `slipway run` is logged on this machine, in the git common directory: the command, the commit, how long it waited for the lock, how long it ran and how it ended. `slipway report D<n> --times` totals it for each step of a lane, beside the building time the steps' commits give, also after the lane's worktree is removed (§14).
+- `slipway run --last-green gate` runs nothing: it prints when the gate was green on the commit checked out, with a clean tree, and exits 0, or exits 1 where there is no such run (§14).
 
 ### Changed
 
+- `/slipway:ship` asks for that green gate before it runs one, so a ship that was cut off does not prove the same commit twice, and its comment holds the lane's times (§4.5).
 - `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. When either then fails on that same tree, the next step check runs. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
 - Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
 

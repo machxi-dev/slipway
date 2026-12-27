@@ -18,6 +18,7 @@ import { notes, releasePart, shipProblems, tag, takenTags, versionFiles } from '
 import { runCommand } from './run.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles, notNamed, stopPathOf } from './stops.mjs';
+import { duration } from './times.mjs';
 import { commitCheckout, makeWorktree, removeWorktree } from './worktree.mjs';
 
 /** How often a red gate or CI run is fixed forward before it stops the lane. */
@@ -116,7 +117,6 @@ function endOfFile(file, length) {
   }
 }
 
-const duration = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
 const dollars = (x) => `$${x.toFixed(2)}`;
 
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

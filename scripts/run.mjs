@@ -7,6 +7,7 @@ import { laneFromBranch } from './config.mjs';
 import { currentBranch } from './git.mjs';
 import { HELD, acquire } from './lock.mjs';
 import { documentsOnly, dropRecord, recordGreen, stepBase, workingTree, writeChanged } from './proved.mjs';
+import { timeRun } from './times.mjs';
 
 const SAFE_POSIX = /^[\w@%+=:,./-]+$/;
 const SAFE_WIN32 = /^[\w@+=:,./\\-]+$/;
@@ -56,9 +57,9 @@ export function signalTree(child, sig) {
  * Run command `name` with extra `args`, from the repository root. Resolves to the exit code.
  * Throws an Error with code EUSAGE for an unknown name, ELOCKED when the lock cannot be had in time.
  * `output` is an open file's descriptor that takes what the command prints; without it, this process's own streams do.
- * `branch` is slipwayEnv's.
+ * `branch` is slipwayEnv's. Every run is logged with what it took (times.mjs).
  */
-export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs, output, branch }) {
+export async function runCommand({ root, config, name, args = [], pluginRoot, log = console.error, lockTimeoutMs, output, branch = currentBranch(root) }) {
   if (!Object.hasOwn(config.commands, name)) {
     const e = new Error(`no command "${name}" in slipway.config.json; it names: ${Object.keys(config.commands).join(', ')}`);
     e.code = 'EUSAGE';
@@ -72,6 +73,7 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
   let base;
   let against = null;
   const env = slipwayEnv({ root, config, name, pluginRoot, branch });
+  const timed = timeRun({ root, config, branch, name, args, warn: (m) => log(`slipway: ${m}`) });
   const say = (instead = '') => {
     const n = against.changed.length;
     log(`slipway: step-check against ${against.why}; ${n} changed path${n === 1 ? '' : 's'}${instead}`);
@@ -87,7 +89,11 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     const skipped = whole && against.recorded && against.changed.length === 0;
     documents = whole && documentsOnly(config, against.changed);
     say(skipped ? ', so nothing runs' : documents ? ', all in proof.documents, so slipway docs-check runs in place of the command' : '');
-    if (skipped) return 0;
+    if (skipped) {
+      timed.skip();
+      timed.write();
+      return 0;
+    }
   }
   // Whether the run is of the step check's own command on the whole tree. With --base it is, and says so only when red.
   const proves = args.length === 0 && (name === 'step-check' || (name === 'check' && config.commands.check === config.commands['step-check']));
@@ -96,11 +102,11 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     : [config.commands[name], ...args.map((a) => quoteArg(a))].join(' ');
   let release = () => {};
   const locked = config.locks.tiers.includes(name) && !documents;
-  if (locked) {
-    release = await acquire(root, name, { timeoutMs: lockTimeoutMs, onWait: (m) => log(`slipway: ${m}`) });
-    env[HELD] = release.token;
-  }
   try {
+    if (locked) {
+      release = await timed.lock(acquire(root, name, { timeoutMs: lockTimeoutMs, onWait: (m) => log(`slipway: ${m}`) }));
+      env[HELD] = release.token;
+    }
     // Files may have changed while the lock was waited for: what the command proves is the tree as it stands now.
     if (against) {
       if (locked) {
@@ -118,7 +124,7 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
         log(`slipway: this check will not count for the step check: ${err.message}`);
       }
     }
-    const code = await new Promise((resolve, reject) => {
+    const code = await timed.command(() => new Promise((resolve, reject) => {
       // On POSIX the command leads its own process group, so a signal reaches every process it started
       // and the lock is not released while any of them still runs.
       const stdio = output === undefined ? 'inherit' : ['ignore', output, output];
@@ -136,7 +142,7 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
         done();
         resolve(code ?? 128 + (constants.signals[signal] ?? 0));
       });
-    });
+    }));
     // A green run records the tree as it stood before the run; a red one on the recorded tree takes its record away (§14).
     if (tree && proves) {
       if (code !== 0) dropRecord(root, tree);
@@ -145,5 +151,6 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
     return code;
   } finally {
     release();
+    timed.write();
   }
 }
