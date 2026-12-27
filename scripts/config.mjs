@@ -9,7 +9,8 @@ const CI_VALUES = ['on', 'at-ship', 'off'];
 const CI_MAIN_VALUES = ['on', 'off'];
 const MERGES = ['merge-commit', 'squash'];
 const REQUIRED_COMMANDS = ['check', 'step-check', 'gate'];
-const NAME = /^[a-z][a-z0-9-]*$/;
+/** What a command's name, or an area's slug, looks like. */
+export const NAME = /^[a-z][a-z0-9-]*$/;
 
 export class ConfigError extends Error {
   constructor(file, problems) {

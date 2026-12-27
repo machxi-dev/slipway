@@ -28,7 +28,8 @@ const USAGE = `usage: slipway <verb> [args]
                          command always runs, and the run proves nothing for the next; so do check and gate,
                          though a green check without arguments counts where both names have one command
   run --last-green gate  runs nothing: print when the gate was green on the commit checked out, with nothing changed
-                         beside it, and exit 0; with no such run in this machine's log, exit 1
+                         beside it, and exit 0; with no such run in this machine's log, exit 1, and so in a lane
+                         that is to-merge, or on a branch that is no lane's
   init [options]         make this repository ready (see /slipway:init)
       --check <cmd>      required for a new config: the command that proves the tree
       --step-check <cmd>, --gate <cmd>   default to --check
@@ -140,7 +141,7 @@ const verbs = {
     if (name === '--last-green') {
       // The gate alone: another command's run may have been of less than the tree, or of nothing (record 0008).
       if (rest.length !== 1 || rest[0] !== 'gate') throw new UsageError('usage: slipway run --last-green gate');
-      const { run, why } = lastGreen(root, 'gate');
+      const { run, why } = lastGreen(root, config, 'gate');
       if (run) out(`slipway run gate was green on ${run.commit}, started at ${run.at}, in ${duration(run.ms)}`);
       else err(`slipway: no green gate to go by: ${why}`);
       return run ? 0 : 1;

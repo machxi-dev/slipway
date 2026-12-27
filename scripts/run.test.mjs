@@ -161,7 +161,7 @@ test('every run is logged with its name, duration, wait for the lock and exit co
     return e;
   });
   assert.deepEqual(rest, [
-    { name: 'slow', args: [], code: null, skipped: false, lane: 45, branch: 'lane/D45', commit: null, clean: false, cleanAfter: false },
+    { name: 'slow', args: [], code: null, skipped: false, ...same, cleanAfter: false },
     { name: 'slow', args: ['--fast'], code: 3, skipped: false, ...same },
     { name: 'step-check', args: [], code: 0, skipped: false, ...same },
     { name: 'step-check', args: [], code: 0, skipped: true, ...same },

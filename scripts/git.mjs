@@ -145,6 +145,13 @@ export function changedPaths(cwd, base, ref, { tree = false } = {}) {
   return found.includes(null) ? null : [...new Set(found.flat())].sort();
 }
 
+/** The files git was told not to look at, so that no status shows how they differ from the commit. Throws when git cannot say. */
+export const unwatchedFiles = (cwd) =>
+  execFileSync('git', ['ls-files', '-v'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 })
+    .split('\n')
+    .filter((l) => /^[Sa-z] /.test(l))
+    .map((l) => l.slice(2));
+
 /** The names of the files in a directory at a ref, by its path from cwd; none when the ref has no such directory. */
 export const listFiles = (cwd, ref, dir) =>
   (tryGit(cwd, ['ls-tree', '--name-only', ref, '--', `${dir}/`]) ?? '')

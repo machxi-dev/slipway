@@ -1,7 +1,7 @@
 // The log of runs, the last green gate, and a lane's times (§3.3, §14).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { duration, readRuns, runsPath } from './times.mjs';
 import { BIN, git, slipway, tempRepo } from './testing.mjs';
@@ -28,8 +28,24 @@ function commit(repo, message) {
   return git(repo, 'rev-parse', 'HEAD');
 }
 
+/** Commit a plan for D4 that a ship has marked shipped. */
+function plan(repo, autonomy, branch = 'lane/D4') {
+  mkdirSync(path.join(repo, 'docs', 'plan'), { recursive: true });
+  writeFileSync(path.join(repo, 'docs', 'plan', 'D4.md'), `# D4. Refunds\n\n- Status: shipped\n- Autonomy: ${autonomy}\n- Branch: \`${branch}\`\n\n## Steps\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', `plan: ${autonomy}`);
+}
+/** setup's repository on lane D4, whose ship the operator watches. */
+function lane(t, commands) {
+  const repo = setup(t, commands);
+  git(repo, 'checkout', '-q', '-b', 'lane/D4');
+  plan(repo, 'to-ready');
+  return repo;
+}
+const lastGreen = (repo) => slipway(repo, ['run', '--last-green', 'gate']);
+
 test('run --last-green gate finds only a green gate of this commit on a clean tree', (t) => {
-  const repo = setup(t);
+  const repo = lane(t);
   const stray = path.join(repo, 'stray.txt');
   const gate = (env = {}, ...args) => slipway(repo, ['run', 'gate', ...args], { env });
   const none = (why) => {
@@ -77,17 +93,90 @@ test('run --last-green gate finds only a green gate of this commit on a clean tr
   const before = git(repo, 'rev-parse', 'HEAD');
   commit(repo, 'the same files, another commit');
   none(noRun);
-  git(repo, 'checkout', '-q', '--detach', before);
+  git(repo, 'reset', '-q', '--hard', before);
   green();
   for (const args of [[], ['check'], ['gate', 'one.test']]) assert.equal(slipway(repo, ['run', '--last-green', ...args]).code, 2, args.join(' '));
 });
 
 test('a gate that moves the commit under it is not a green gate of either', (t) => {
-  const repo = setup(t, { gate: 'git commit -q --allow-empty -m moved' });
+  const repo = lane(t, { gate: 'git commit -q --allow-empty -m moved' });
   assert.equal(slipway(repo, ['run', 'gate']).code, 0);
-  assert.equal(slipway(repo, ['run', '--last-green', 'gate']).code, 1);
-  git(repo, 'checkout', '-q', '--detach', 'HEAD~1');
-  assert.equal(slipway(repo, ['run', '--last-green', 'gate']).code, 1);
+  assert.match(lastGreen(repo).stderr, /no whole run of gate/);
+  git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+  assert.match(lastGreen(repo).stderr, /no whole run of gate/);
+});
+
+test('run --last-green gate refuses where a session nobody watched may have made the commit', (t) => {
+  const repo = lane(t);
+  const gate = () => assert.equal(slipway(repo, ['run', 'gate']).code, 0);
+  const refused = (why) => {
+    const r = lastGreen(repo);
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, why);
+  };
+  gate();
+  assert.equal(lastGreen(repo).code, 0);
+  // Off its branch, no plan says whose commit it is.
+  git(repo, 'checkout', '-q', '--detach');
+  refused(/no branch is checked out/);
+  git(repo, 'checkout', '-q', '-b', 'claude/refunds');
+  refused(/no plan is of the branch claude\/refunds/);
+  // A plan names the branch that the pattern does not match, also once it is shipped.
+  plan(repo, 'to-ready', 'claude/refunds');
+  gate();
+  assert.equal(lastGreen(repo).code, 0);
+  plan(repo, 'to-merge', 'claude/refunds');
+  gate();
+  refused(/D4's plan is to-merge, so a session nobody watched/);
+  plan(repo, 'of its own', 'claude/refunds');
+  refused(/the Autonomy: line of D4's plan cannot be read/);
+  // That session could lower the line in the commit it makes.
+  plan(repo, 'off', 'claude/refunds');
+  gate();
+  refused(/D4's plan was to-merge/);
+});
+
+test('a file git was told not to look at leaves no tree clean', (t) => {
+  const repo = lane(t);
+  const file = path.join(repo, 'gate.mjs');
+  const gate = () => assert.equal(slipway(repo, ['run', 'gate']).code, 0);
+  for (const kind of ['assume-unchanged', 'skip-worktree']) {
+    commit(repo, kind);
+    git(repo, 'update-index', `--${kind}`, 'gate.mjs');
+    writeFileSync(file, `${GATE}// edited\n`);
+    assert.equal(git(repo, 'status', '--porcelain'), '', 'git shows nothing');
+    gate();
+    assert.equal(readRuns(repo).at(-1).clean, false);
+    writeFileSync(file, GATE);
+    git(repo, 'update-index', `--no-${kind}`, 'gate.mjs');
+    assert.match(lastGreen(repo).stderr, /no whole run of gate/, 'the gate ran over a hidden edit');
+    gate();
+    assert.equal(lastGreen(repo).code, 0);
+    git(repo, 'update-index', `--${kind}`, 'gate.mjs');
+    assert.match(lastGreen(repo).stderr, /files git was told not to look at/, 'one may be hidden now');
+    git(repo, 'update-index', `--no-${kind}`, 'gate.mjs');
+  }
+});
+
+test('the log keeps arguments without the secrets that can be told, in a file of the owner alone', (t) => {
+  const repo = setup(t);
+  const args = ['one.test', '--token=abc', '--api-key=k', '--author=me', 'https://me:pass@example.invalid/x', 'x-hunter22'];
+  assert.equal(slipway(repo, ['run', 'check', ...args], { env: { DB_PASSWORD: 'hunter22' } }).code, 0);
+  assert.deepEqual(readRuns(repo)[0].args, ['one.test', '--token=***', '--api-key=***', '--author=me', 'https://***@example.invalid/x', 'x-***']);
+  if (process.platform !== 'win32') assert.equal(statSync(runsPath(repo)).mode & 0o777, 0o600);
+});
+
+test('a line slipway run cannot have written is no run, and no text of it is printed', (t) => {
+  const repo = setup(t);
+  assert.equal(slipway(repo, ['run', 'check']).code, 0);
+  const [real] = readRuns(repo);
+  const forged = [{ name: 'check\n```\n@everyone' }, { name: 'Check' }, { at: 'now\n```' }, { at: 5 }, { ms: -1 }, { waited: -1 }, { ms: '1' }, { args: 'x' }, { code: '```' }];
+  appendFileSync(runsPath(repo), forged.map((f) => `${JSON.stringify({ ...real, lane: 4, ...f })}\n`).join(''));
+  assert.deepEqual(readRuns(repo), [real]);
+  const r = slipway(repo, ['report', 'D4', '--times']);
+  assert.match(r.stdout, /^total: 0 runs, 0 s$/m);
+  assert.doesNotMatch(r.stdout, /```/);
 });
 
 test('report --times totals the runs of each step of a lane', (t) => {
