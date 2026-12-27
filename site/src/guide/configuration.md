@@ -69,7 +69,7 @@ Two more are read when present: `format`, run over every generated file before i
 
 ### `proof`
 
-Optional. A green `slipway run step-check` records the tree it proved, in the worktree's git directory. So does a green `slipway run check` where `check` and `step-check` are the same text, so do not give both names one command that behaves differently by `SLIPWAY_COMMAND`. While no path has changed since, `slipway run step-check` runs nothing, says which run proved the tree and when, and exits 0.
+Optional. A green `slipway run step-check` records the tree it proved, in the worktree's git directory. So does a green `slipway run check` where `check` and `step-check` are the same text, so do not give both names one command that behaves differently by `SLIPWAY_COMMAND`. While no path has changed since, `slipway run step-check` runs nothing, says which run proved the tree and when, and exits 0. When either command then fails on that same tree, the record is dropped and the next step check runs.
 
 A run with an extra argument, or with `--base <ref>`, may prove less than the tree: it always runs and records nothing. `check` and `gate` always run too. Use one of these to run again after a change git does not show, such as an ignored `.env` or an installed package; `slipway run step-check --base <ref>` hands the command the paths changed since that ref.
 

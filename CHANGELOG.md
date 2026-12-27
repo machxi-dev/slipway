@@ -10,12 +10,13 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ### Changed
 
-- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
+- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. When either then fails on that same tree, the next step check runs. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
 - Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
 
 ### Fixed
 
 - A step check with an extra argument or `--base` no longer records the whole tree as proved. It did, so the next one was told that nothing had changed. A record an earlier version wrote is ignored, so the first step check after the update runs against the merge base (record 0008, §14).
+- A step check that waited for the lock gets the paths changed until it holds the lock, and records that tree. It used the tree from before the wait (§14).
 - The tests of `slipway auto` that kill a runner wait, within a bound, until its session has ended too, so the next run no longer finds the runner's lock held for a moment.
 
 ## 0.8.0 — 2026-12-27

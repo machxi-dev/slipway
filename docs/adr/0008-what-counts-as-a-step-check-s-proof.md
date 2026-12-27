@@ -16,7 +16,8 @@ A record that lets a run be skipped has to be right about what was proved. The o
 
 ## Decision
 
-- **What records.** A green `step-check` run with no extra argument records its tree. So does a green `check` with no extra argument, when `commands.check` and `commands.step-check` are the same text. A run with an extra argument, or with `--base`, records nothing. As before, the tree is the one from before the run, and a red run records nothing.
+- **What records.** A green `step-check` run with no extra argument records its tree. So does a green `check` with no extra argument, when `commands.check` and `commands.step-check` are the same text. A run with an extra argument, or with `--base`, records nothing. As before, the tree is the one from before the run, and a red run records nothing. Amended 2026-12-27 (D12.2). Where the command waits for the lock, that tree is read once the lock is held.
+- **What takes a record away.** Amended 2026-12-27 (D12.2). A red run on the recorded tree, of `step-check`, with `--base` too, or of a `check` with the same command text: what failed is not proved, so the next step check runs. A red run with another argument leaves the record, and so does a red one on another tree.
 - **What is skipped.** `slipway run step-check`, with no argument and no path changed since a usable record, runs nothing, says which run proved the tree and when, and exits 0.
 - **What always runs.** `check`, `gate`, and `step-check --base <ref>`. They are the way to run again after a change the tree does not show, such as an ignored `.env` or an installed package. There is no flag that forces a run.
 - **Documents.** `proof.documents` in `slipway.config.json` is a list of globs, empty by default. When every changed path matches one, `step-check` runs `slipway docs-check` in the place of the command, and a green one records the tree. By listing a path the repository says that its step check does not read it.
@@ -37,4 +38,4 @@ A record that lets a run be skipped has to be right about what was proved. The o
 
 ## Rules
 
-- **Proof.** Only a green `step-check` without arguments, or a green `check` of the same command text without arguments, records a tree as proved. A step check is skipped only when no path changed since such a record. Nothing skips `check` or `gate`. (with: 0006) (areas: scripts)
+- **Proof.** Only a green `step-check` without arguments, or a green `check` of the same command text without arguments, records a tree as proved; a red run of either on that tree takes the record away. When every changed path matches `proof.documents`, a green `slipway docs-check` stands in for the `step-check` command and records the tree. A step check is skipped only when no path changed since such a record. Nothing skips `check` or `gate`. (with: 0006) (areas: scripts)

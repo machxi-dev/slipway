@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { acquire } from './lock.mjs';
-import { git, slipway, tempRepo } from './testing.mjs';
+import { BIN, git, slipway, tempRepo } from './testing.mjs';
 
 // changed.mjs prints the command it runs as, its arguments and the changed paths, then exits with STEP_EXIT.
 const CHANGED = `import { readFileSync } from 'node:fs';
@@ -156,6 +157,66 @@ test('check and gate always run', (t) => {
   assert.equal(run(repo).code, 0);
   assert.deepEqual(ran(run(repo)), [], 'the tree is proved');
   for (const name of ['check', 'gate', 'check', 'gate']) assert.deepEqual(ran(slipway(repo, ['run', name])), [name]);
+});
+
+test('a red run on the recorded tree takes its record away, and the next step check runs', (t) => {
+  const repo = lane(t, { check: 'node changed.mjs' });
+  const red = { env: { STEP_EXIT: '1' } };
+  write(repo, 'a.txt');
+  for (const args of [['check'], ['step-check', '--base', 'HEAD']]) {
+    assert.equal(run(repo).code, 0);
+    assert.deepEqual(ran(run(repo)), [], 'the tree is proved');
+    assert.equal(slipway(repo, ['run', ...args], red).code, 1);
+    const r = run(repo);
+    assert.deepEqual(ran(r), ['step-check'], args.join(' '));
+    assert.match(r.why, /^the merge base with origin\/main/);
+  }
+  // A red run on another tree says nothing about the recorded one.
+  write(repo, 'b.txt');
+  assert.equal(slipway(repo, ['run', 'check'], red).code, 1);
+  assert.deepEqual(run(repo).changed, ['b.txt']);
+});
+
+test('a red check of another command leaves the record', (t) => {
+  const repo = lane(t, { check: 'node changed.mjs fast' });
+  assert.equal(run(repo).code, 0);
+  assert.equal(slipway(repo, ['run', 'check'], { env: { STEP_EXIT: '1' } }).code, 1);
+  assert.deepEqual(ran(run(repo)), []);
+});
+
+/** `slipway run <name>` that waits for the lock while `change` runs: { stdout, stderr } once it has ended green. */
+async function changedInTheWait(t, repo, name, change) {
+  const release = await acquire(repo, 'another run');
+  t.after(release);
+  const child = spawn(process.execPath, [BIN, 'run', name], { cwd: repo });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => (stdout += d));
+  child.stderr.on('data', (d) => (stderr += d));
+  const ended = new Promise((resolve) => child.on('close', resolve));
+  while (!stderr.includes('waiting for the lock')) {
+    assert.equal(child.exitCode, null, stderr);
+    await sleep(20);
+  }
+  change();
+  release();
+  assert.equal(await ended, 0, stderr);
+  return { stdout, stderr };
+}
+
+test('a file changed while the lock is waited for is in the changed paths and in the recorded tree', { timeout: 60_000 }, async (t) => {
+  const repo = lane(t, { check: 'node changed.mjs' });
+  const configFile = path.join(repo, 'slipway.config.json');
+  writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, 'utf8')), locks: { tiers: ['check', 'step-check'] } }));
+  git(repo, 'commit', '-q', '-am', 'locks');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  write(repo, 'a.txt');
+  const r = await changedInTheWait(t, repo, 'step-check', () => write(repo, 'b.txt'));
+  assert.match(r.stdout, /^CHANGED \["a\.txt","b\.txt"\]$/m);
+  assert.deepEqual([...r.stderr.matchAll(/; (\d) changed paths?$/gm)].map((m) => m[1]), ['1', '2'], 'the new list is told');
+  assert.deepEqual(ran(run(repo)), [], 'the tree the command saw is the one recorded');
+  await changedInTheWait(t, repo, 'check', () => write(repo, 'c.txt'));
+  assert.match(run(repo).why, /by slipway run check; 0 changed paths, so nothing runs$/);
 });
 
 test('a record that does not name its command is ignored: it may be of a run with arguments', (t) => {

@@ -33,19 +33,26 @@ export function workingTree(root) {
   }
 }
 
+/** The record as it was written, or null where there is none or it cannot be read. */
+function readRecord(root) {
+  try {
+    return JSON.parse(readFileSync(recordFile(root), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** Take the record away when it is of `tree`: a red run on that tree says it is not proved after all (record 0008). */
+export function dropRecord(root, tree) {
+  if (readRecord(root)?.tree === tree) rmSync(recordFile(root), { force: true });
+}
+
 /**
  * The last green run's record, when it can still be trusted: its head an ancestor of HEAD, its tree still in git. One
  * that does not name its command is from a version that also recorded runs with arguments, which prove less (record 0008).
  */
 export function usableRecord(root) {
-  const file = recordFile(root);
-  if (!existsSync(file)) return null;
-  let rec;
-  try {
-    rec = JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+  const rec = readRecord(root);
   if (!rec?.head || !rec?.tree || !rec.by) return null;
   if (!git(root, ['merge-base', '--is-ancestor', rec.head, 'HEAD']).ok) return null;
   if (!git(root, ['cat-file', '-e', `${rec.tree}^{tree}`]).ok) return null;

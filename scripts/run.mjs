@@ -6,7 +6,7 @@ import path from 'node:path';
 import { laneFromBranch } from './config.mjs';
 import { currentBranch } from './git.mjs';
 import { HELD, acquire } from './lock.mjs';
-import { documentsOnly, recordGreen, stepBase, workingTree, writeChanged } from './proved.mjs';
+import { documentsOnly, dropRecord, recordGreen, stepBase, workingTree, writeChanged } from './proved.mjs';
 
 const SAFE_POSIX = /^[\w@%+=:,./-]+$/;
 const SAFE_WIN32 = /^[\w@+=:,./\\-]+$/;
@@ -69,41 +69,55 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
   const whole = args.length === 0;
   let tree = null;
   let documents = false;
+  let base;
+  let against = null;
   const env = slipwayEnv({ root, config, name, pluginRoot, branch });
+  const say = (instead = '') => {
+    const n = against.changed.length;
+    log(`slipway: step-check against ${against.why}; ${n} changed path${n === 1 ? '' : 's'}${instead}`);
+  };
   if (name === 'step-check') {
-    let base;
     const i = args.indexOf('--base');
     if (i >= 0) {
       if (i + 1 >= args.length) throw Object.assign(new Error('--base needs a ref'), { code: 'EUSAGE' });
       base = args[i + 1];
       args = [...args.slice(0, i), ...args.slice(i + 2)];
     }
-    const against = stepBase(root, config, { base });
-    const { changed } = against;
-    const skipped = whole && against.recorded && changed.length === 0;
-    documents = whole && documentsOnly(config, changed);
-    const instead = skipped ? ', so nothing runs' : documents ? ', all in proof.documents, so slipway docs-check runs in place of the command' : '';
-    log(`slipway: step-check against ${against.why}; ${changed.length} changed path${changed.length === 1 ? '' : 's'}${instead}`);
+    against = stepBase(root, config, { base });
+    const skipped = whole && against.recorded && against.changed.length === 0;
+    documents = whole && documentsOnly(config, against.changed);
+    say(skipped ? ', so nothing runs' : documents ? ', all in proof.documents, so slipway docs-check runs in place of the command' : '');
     if (skipped) return 0;
-    env.SLIPWAY_CHANGED_PATHS = writeChanged(root, changed);
-    env.SLIPWAY_BASE = against.base;
-    if (whole) tree = against.current;
-  } else if (name === 'check' && whole && config.commands.check === config.commands['step-check']) {
-    try {
-      tree = workingTree(root);
-    } catch (err) {
-      log(`slipway: this check will not count for the step check: ${err.message}`);
-    }
   }
+  // Whether the run is of the step check's own command on the whole tree. With --base it is, and says so only when red.
+  const proves = args.length === 0 && (name === 'step-check' || (name === 'check' && config.commands.check === config.commands['step-check']));
   const command = documents
     ? [process.execPath, path.join(pluginRoot, 'bin', 'slipway'), 'docs-check'].map((a) => quoteArg(a)).join(' ')
     : [config.commands[name], ...args.map((a) => quoteArg(a))].join(' ');
   let release = () => {};
-  if (config.locks.tiers.includes(name) && !documents) {
+  const locked = config.locks.tiers.includes(name) && !documents;
+  if (locked) {
     release = await acquire(root, name, { timeoutMs: lockTimeoutMs, onWait: (m) => log(`slipway: ${m}`) });
     env[HELD] = release.token;
   }
   try {
+    // Files may have changed while the lock was waited for: what the command proves is the tree as it stands now.
+    if (against) {
+      if (locked) {
+        const before = against;
+        against = stepBase(root, config, { base });
+        if (against.current !== before.current || against.base !== before.base) say();
+      }
+      env.SLIPWAY_CHANGED_PATHS = writeChanged(root, against.changed);
+      env.SLIPWAY_BASE = against.base;
+      tree = against.current;
+    } else if (proves) {
+      try {
+        tree = workingTree(root);
+      } catch (err) {
+        log(`slipway: this check will not count for the step check: ${err.message}`);
+      }
+    }
     const code = await new Promise((resolve, reject) => {
       // On POSIX the command leads its own process group, so a signal reaches every process it started
       // and the lock is not released while any of them still runs.
@@ -123,8 +137,11 @@ export async function runCommand({ root, config, name, args = [], pluginRoot, lo
         resolve(code ?? 128 + (constants.signals[signal] ?? 0));
       });
     });
-    // Only a green run moves the record, and it records the tree as it stood before the run (§14).
-    if (tree && code === 0) recordGreen(root, tree, name);
+    // A green run records the tree as it stood before the run; a red one on the recorded tree takes its record away (§14).
+    if (tree && proves) {
+      if (code !== 0) dropRecord(root, tree);
+      else if (whole) recordGreen(root, tree, name);
+    }
     return code;
   } finally {
     release();
