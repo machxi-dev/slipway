@@ -144,6 +144,22 @@ test('auto.stopPaths is a list of globs, empty by default', () => {
   assert.deepEqual(normalize(withAuto({ stopPaths: ['app/[id]/page.tsx', 'db'] })).auto.stopPaths, ['app/[id]/page.tsx', 'db']);
 });
 
+test('proof.documents is a list of globs, empty by default', () => {
+  const withProof = (proof) => ({ ...minimal(), proof });
+  for (const raw of [minimal(), withProof({}), withProof({ documents: [] })]) assert.deepEqual(normalize(raw).proof, { documents: [] });
+  const documents = ['docs/**', '**/*.md', 'guide', 'app/[id]/notes.md'];
+  assert.deepEqual(normalize(withProof({ documents })).proof, { documents });
+  assert.deepEqual(problemsOf(withProof(['docs/**'])), ['proof: must be an object']);
+  assert.deepEqual(problemsOf(withProof({ documents: 'docs/**' })), ['proof.documents: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withProof({ documents: ['docs/**', ''] })), ['proof.documents: must be a list of non-empty strings']);
+  assert.deepEqual(problemsOf(withProof({ docs: ['docs/**'] })), ['proof.docs: unknown key']);
+  for (const glob of ['/docs/**', './docs/**', '../docs/**', '!docs/**', 'C:/docs/**', 'docs\\**', 'docs/', '{docs,guide}/**', ' docs/**', 'docs//x', '.']) {
+    assert.deepEqual(problemsOf(withProof({ documents: [glob] })), [
+      `proof.documents: "${glob}" is not a glob relative to the repository, such as "docs/**", with **, * and ? as its only wildcards`,
+    ]);
+  }
+});
+
 test('auto.allow and auto.notify are checked, and absent by default', () => {
   const withAuto = (auto) => ({ ...minimal(), auto });
   for (const raw of [minimal(), withAuto({}), withAuto({ notify: null })]) {

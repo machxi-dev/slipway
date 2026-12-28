@@ -2,13 +2,15 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { runAuto } from '../auto.mjs';
 import { loadConfig } from '../config.mjs';
 import { digest } from '../digest.mjs';
 import { init, parseInitArgs } from '../init.mjs';
 import { generateLedger } from '../lane.mjs';
+import { RUNNER_LOCK, lockPath } from '../lock.mjs';
 import { readLog } from '../queue.mjs';
-import { PLUGIN_ROOT, git, tempRepo } from '../testing.mjs';
+import { PLUGIN_ROOT, git, slipway, tempRepo } from '../testing.mjs';
 
 export const write = (dir, p, text) => {
   mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
@@ -44,6 +46,19 @@ const NOTIFIED = `import { appendFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 appendFileSync(path.join(path.dirname(process.argv[1]), 'notices.jsonl'), JSON.stringify({ event: process.env.SLIPWAY_EVENT, lane: process.env.SLIPWAY_LANE, url: process.env.SLIPWAY_URL, text: readFileSync(0, 'utf8') }) + '\\n');
 `;
+
+/** Wait until no process has this pid: a session killed its runner, whose lock names it and holds while it still exits. */
+async function ended(pid) {
+  if (pid === undefined) return;
+  for (const end = Date.now() + 10_000; Date.now() < end; await sleep(20)) {
+    try {
+      process.kill(pid, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') return;
+    }
+  }
+  throw new Error(`the session ${pid} of the killed runner still runs after ten seconds`);
+}
 
 /** A clone with an origin, a gate, a notifier and the stand-in for `claude`, and what a test does with them. */
 export function yard(t, { forge = 'none', config = {} } = {}) {
@@ -117,6 +132,13 @@ export function yard(t, { forge = 'none', config = {} } = {}) {
     stages: (n) => y.events('merge').filter((e) => e.lane === n).map((e) => e.stage),
     /** Run in this process. `named` and the rest are runAuto's options. */
     run: (options = {}) => runAuto(repo, { pluginRoot: PLUGIN_ROOT, out: (l) => y.out.push(l), env: { ...process.env, ...y.env }, retryMs: 5, pollMs: 5, graceMs: 50, ...options }),
+    /** Run as a process of its own, which something in the yard kills. Resolves to its exit code once its session has ended too. */
+    async killed() {
+      const { code } = slipway(repo, ['auto'], { env: y.env });
+      const lock = lockPath(repo, RUNNER_LOCK);
+      if (existsSync(lock)) await ended(JSON.parse(readFileSync(lock, 'utf8')).child);
+      return code;
+    },
     events: (...kinds) => readLog(repo).filter((e) => kinds.includes(e.event)),
   };
   y.acts({});

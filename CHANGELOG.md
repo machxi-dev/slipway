@@ -2,6 +2,26 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## 0.9.0 — 2026-12-28
+
+### Added
+
+- `proof.documents` in `slipway.config.json`: globs for files the step check does not read, none by default. When every path changed since the tree last proved green in the worktree matches one, `slipway run step-check` runs `slipway docs-check` in place of the command; with no such tree the command runs. A config that sets it needs this version: 0.8 refuses the key as unknown (record 0008, §14).
+- Every `slipway run` is logged on this machine, in the git common directory: the command, the commit, how long it waited for the lock, how long it ran and how it ended. `slipway report D<n> --times` totals it for each step of a lane, beside the building time the steps' commits give, also after the lane's worktree is removed. The command's arguments are kept, without the secrets that can be told by name (§14).
+- `slipway run --last-green gate` runs nothing: it prints when the gate was green on the commit checked out, with a clean tree, and exits 0, or exits 1 where there is no such run. In a `to-merge` lane it always exits 1, since a session nobody watched makes that lane's ship commit and could write to the log (§14).
+
+### Changed
+
+- `/slipway:ship` asks for that green gate before it runs one, so a ship that was cut off does not prove the same commit twice, and its comment holds the lane's times (§4.5).
+- `slipway run step-check` runs nothing when no path has changed since the tree was proved green, and says which run proved it and when. A green `slipway run check` without arguments counts too, where `check` and `step-check` are the same command. When either then fails on that same tree, or on one that differs from it only in `proof.documents`, the next step check runs the command. `check`, `gate` and `step-check --base <ref>` always run (record 0008, §14).
+- Slipway's own test suite takes less time: the tests of `slipway auto` are split by subject into files that run side by side, with no test dropped or changed in what it asserts.
+
+### Fixed
+
+- A step check with an extra argument or `--base` no longer records the whole tree as proved. It did, so the next one was told that nothing had changed. A record an earlier version wrote is ignored, so the first step check after the update runs against the merge base (record 0008, §14).
+- A step check that waited for the lock gets the paths changed until it holds the lock, and records that tree. It used the tree from before the wait (§14).
+- The tests of `slipway auto` that kill a runner wait, within a bound, until its session has ended too, so the next run no longer finds the runner's lock held for a moment.
+
 ## 0.8.0 — 2026-12-27
 
 ### Added

@@ -16,8 +16,9 @@ const CEILINGS = {
   // Raised in D8.1: it enters the lane worktree, and goes on from its agents' notices; in D10.1: --fix, owed reviews
   // with every step built, and the security reviewer's count.
   'skills/build/SKILL.md': 8192,
-  // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare.
-  'skills/ship/SKILL.md': 8192,
+  // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare; in D12.3:
+  // the green gate a commit already has, and the lane's times.
+  'skills/ship/SKILL.md': 8704,
   'skills/auto/SKILL.md': 3584, // new in D10.5
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
@@ -367,6 +368,10 @@ test('build --fix builds no step and has its fix reviewed once', () => {
   assert.match(ship, /a `D<n> fix reviewed:` line for every `D<n> auto — …` commit; one without is owed its review: stop/);
 });
 
+test('the builder quotes the run that proved the tree where the step check ran nothing', () => {
+  assert.match(read('agents/step-builder.md'), /Step check: <its last lines, verbatim; if nothing ran, its line and the last lines of the run it names>/);
+});
+
 test("build's comment line counts the security reviewer's findings", () => {
   const comment = skillStep('build', 6);
   assert.match(comment, /`D<n>\.<k> reviewed: clean` or `D<n>\.<k> reviewed: <m> findings, fixed in <hash>`, ending in `; security: <m>` when `slipway:security-reviewer` ran, `<m>` its own confirmed findings, 0 when none/);
@@ -386,6 +391,13 @@ test('ship --prepare ends at the pushed ship commit and neither asks nor merges'
     assert.ok(ends.includes(reason), `--prepare does not end on: ${reason}`);
   }
   assert.match(ends, /leaving nothing uncommitted/);
+});
+
+test('ship reads the gate its commit already has before it runs one', () => {
+  const gate = skillStep('ship', 5);
+  assert.match(gate, /^5\. \*\*The gate\*\*, on that commit\. First `slipway run --last-green gate`, which runs nothing: exit 0 .* this very commit already has, .*start no other\. On exit 1 `slipway:gate-runner` runs `gate`/);
+  assert.match(gate, /Never merge without a green gate on the head that merges/);
+  assert.match(skillStep('ship', 6), /or the line `--last-green` printed; what `slipway report D<n> --times` prints/);
 });
 
 /** Where a text sends Claude to one of the plugin's own skills, none of which it can load (disable-model-invocation). */
