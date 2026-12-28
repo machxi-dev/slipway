@@ -172,9 +172,10 @@ export function normalize(raw, file = CONFIG_FILE) {
   const proof = { documents: globs(proofIn.documents, 'proof.documents', 'docs/**') };
 
   const ciIn = section(raw.ci, 'ci');
-  known(ciIn, 'ci', ['default', 'workflow', 'main']);
+  known(ciIn, 'ci', ['default', 'ask', 'workflow', 'main']);
   const ci = {
     default: oneOf(ciIn.default, 'ci.default', CI_VALUES, forge === 'none' ? 'off' : 'on'),
+    ask: oneOf(ciIn.ask, 'ci.ask', [true, false], true),
     workflow: str(ciIn.workflow, 'ci.workflow', null, { nullable: true }),
     main: oneOf(ciIn.main, 'ci.main', CI_MAIN_VALUES, 'on'),
   };

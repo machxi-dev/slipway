@@ -6,7 +6,7 @@ import { mainRoot, repoRoot } from './git.mjs';
 import { runCommand } from './run.mjs';
 import { init, parseInitArgs } from './init.mjs';
 import { acceptRecord, newRecord } from './records.mjs';
-import { addRow, findLane, generateLedger, laneStops, nextDeliverable, overlapWarnings, parseLaneArg, setStatus, shipRow, stepBrief } from './lane.mjs';
+import { addRow, findLane, generateLedger, laneStops, nextDeliverable, overlapWarnings, parseLaneArg, setCi, setStatus, shipRow, stepBrief } from './lane.mjs';
 import { digest } from './digest.mjs';
 import { docsCheck } from './docs-check.mjs';
 import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
@@ -47,6 +47,9 @@ const USAGE = `usage: slipway <verb> [args]
                          needs the other;
                          --stops prints each reason the lane must stop before its merge, and exits 1 when it
                          is to-merge and has one
+  lane [D<n>] --ci on|at-ship|off
+                         write the plan's CI line, in the lane's checkout, and print the file; commits nothing.
+                         For the operator, and /slipway:build and /slipway:ship with --ci
   auto [D<n> ...] [--max <lanes>] [--dry-run]
                          work through the lanes on origin that are to-ready or to-merge (or those named), one
                          at a time, from the main checkout: build each step in a Claude session of its own, run
@@ -188,10 +191,17 @@ const verbs = {
   },
   async lane(args, { cwd, out, err }) {
     const { root, config } = setup(cwd);
-    const { opts, rest } = options(args, { values: ['step'], flags: ['overlap', 'stops'] });
+    const { opts, rest } = options(args, { values: ['step', 'ci'], flags: ['overlap', 'stops'] });
+    if (opts.ci !== undefined && (opts.stops || opts.overlap || opts.step !== undefined)) throw new UsageError('--ci goes with no other option');
     // A caller reads --stops's exit code, so another option must not answer in its place.
     if (opts.stops && (opts.overlap || opts.step !== undefined)) throw new UsageError('--stops goes with neither --overlap nor --step');
     const lane = findLane(root, config, rest[0]);
+    if (opts.ci !== undefined) {
+      if (lane.k !== null) throw new UsageError(`--ci is of a whole lane; name it as D${lane.n}`);
+      const { file, written } = setCi(root, config, lane, opts.ci);
+      out(written ? `wrote ${file}` : `unchanged ${file}: CI is ${opts.ci} already`);
+      return 0;
+    }
     if (opts.overlap) {
       for (const w of overlapWarnings(root, config, lane.n)) out(`warning: ${w}`);
       return 0;

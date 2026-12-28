@@ -11,14 +11,15 @@ const SKILLS = ['plan', 'scope', 'build', 'ship', 'auto', 'adr', 'init'];
 const CEILINGS = {
   'skills/plan/SKILL.md': 3584, // raised in D8.1: it leaves a lane's worktree first
   // Raised in D3.1: branch-first scope reads rows on the lane branches too; in D8.1: it enters the lane worktree; in
-  // D9.3: it takes several deliverables, asks each lane's autonomy and needs, and runs the stop check.
-  'skills/scope/SKILL.md': 9728,
+  // D9.3: it takes several deliverables, asks each lane's autonomy and needs, and runs the stop check; in D14.1: ci.ask.
+  'skills/scope/SKILL.md': 10240,
   // Raised in D8.1: it enters the lane worktree, and goes on from its agents' notices; in D10.1: --fix, owed reviews
-  // with every step built, and the security reviewer's count.
-  'skills/build/SKILL.md': 8192,
+  // with every step built, and the security reviewer's count; in D14.1: --ci.
+  'skills/build/SKILL.md': 8704,
   // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare; in D12.3:
-  // the green gate a commit already has, and the lane's times; in D13.2: the rule for a finding that came back.
-  'skills/ship/SKILL.md': 9216,
+  // the green gate a commit already has, and the lane's times; in D13.2: the rule for a finding that came back; in
+  // D14.1: --ci.
+  'skills/ship/SKILL.md': 9728,
   'skills/auto/SKILL.md': 3584, // new in D10.5
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
@@ -471,6 +472,27 @@ test('ship --prepare offers no rule', () => {
   const prepare = skillParagraph('ship', '**`--prepare`**');
   assert.match(prepare, /do steps 1, 2 and 4, then stop/, 'step 3, which offers one, is left out');
   assert.match(prepare, /Nobody is there: offer no rule, ask nothing/);
+});
+
+test('build and ship take --ci and commit the plan first', () => {
+  for (const skill of ['build', 'ship']) {
+    assert.match(frontmatter(read(`skills/${skill}/SKILL.md`))['argument-hint'], /\[--ci on\|at-ship\|off\]/, skill);
+    const ci = skillParagraph(skill, '**`--ci <value>`**');
+    assert.match(ci, /is the operator's: once step 1 finds the lane .*in this checkout, and before anything else, `slipway lane D<n> --ci <value>`\./, skill);
+    assert.match(ci, /`wrote <plan>`: `git commit -m "docs\(plan\): D<n> CI <value>" <plan>`, with `-m "\[skip ci\]"` before the path unless the value is `on`, and push it/, skill);
+    assert.match(ci, /`unchanged`: go on\. Refused.*: stop and say why\./, skill);
+  }
+  assert.match(skillParagraph('ship', '**`--ci <value>`**'), /The steps below go by the new value\./, 'the ship commit and the CI run too');
+});
+
+test('ship --prepare refuses --ci', () => {
+  assert.match(skillParagraph('ship', '**`--prepare`**'), /^\*\*`--prepare`\*\*, for a lane run alone: with `--ci`, the operator's alone, refuse and change nothing\. Otherwise do steps 1, 2 and 4/);
+});
+
+test('scope does not ask for CI where ci.ask is false', () => {
+  assert.match(skillStep('scope', 2), /- `CI:` — [^;]*recommending `ci\.default` \(only `off` under `forge: none`\); where `ci\.ask` is false, do not ask: take `ci\.default`, and name it in the message; - `Release:`/);
+  assert.match(skillStep('scope', 6), /`- CI:` as answered or taken/);
+  assert.match(read('skills/scope/SKILL.md'), /Run `slipway config` first for the docs paths, `forge`, `ci` and `release`/, 'which prints ci.ask');
 });
 
 /** Where a text sends Claude to one of the plugin's own skills, none of which it can load (disable-model-invocation). */

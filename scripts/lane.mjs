@@ -6,7 +6,7 @@ import { changedFiles, changedPaths, currentBranch, defaultRef, listFiles, mainR
 import { matches } from './glob.mjs';
 import { format } from './digest.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, conflictsOutside, ledgerRows, readRows, renderLedger, roadmapEntries, rowLine, sameRows, setRow, shippedLine } from './ledger.mjs';
-import { branchOf, contractOf, decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
+import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
 import { today } from './records.mjs';
 import { fileStops, migrates, needStops, neededBy, planStops, sharedPaths, wideGlobs } from './stops.mjs';
 
@@ -449,6 +449,25 @@ export function setStatus(root, config, n, status) {
     written.push(rel(root, planFile));
   }
   return written;
+}
+
+/**
+ * Write the CI value of a lane, as findLane gives it, to its plan's `- CI:` line (record 0009). Only in the lane's own
+ * checkout, since another branch's copy of the plan is not the one its steps read. Returns { file, written }, `written`
+ * false when the line has the value already.
+ */
+export function setCi(root, config, lane, value) {
+  if (!CI_VALUES.includes(value)) throw usage(`--ci must be one of ${CI_VALUES.join(', ')}`);
+  if (config.forge === 'none' && value !== 'off') throw usage('--ci must be off when forge is none (§4.6)');
+  if (lane.current !== lane.branch) throw usage(`${lane.branch} is not checked out here; run it in the checkout of D${lane.n}: ${lane.worktree}`);
+  if (!lane.plan) throw usage(`D${lane.n} has no plan at ${lane.planFile}; /slipway:scope writes it`);
+  if (statusWord(lane.plan.header.Status) === 'shipped') throw usage(`D${lane.n} is shipped; its CI value stays as it was`);
+  if (!('CI' in lane.plan.header)) throw usage(`${lane.planFile} has no "- CI:" line; add one to its header`);
+  const file = lane.planFile;
+  if (headerValue(lane.plan, 'CI') === value) return { file, written: false };
+  const planFile = path.join(root, file);
+  writeFileSync(planFile, setHeader(readFileSync(planFile, 'utf8'), 'CI', value));
+  return { file, written: true };
 }
 
 /** Move a row to SHIPPED.md with its date and pull request, mark the plan shipped, regenerate (§4.5 step 4). */

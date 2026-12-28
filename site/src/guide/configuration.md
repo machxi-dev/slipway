@@ -79,13 +79,24 @@ A run with an extra argument, or with `--base <ref>`, may prove less than the tr
 
 ### `ci`
 
-CI is a per-lane setting: each plan's header carries `- CI: on | at-ship | off`, and these are the defaults.
+CI is a per-lane setting: each plan's header carries `- CI: on | at-ship | off`, and these are the defaults. To change it for one lane, type `/slipway:build D<n> --ci <value>` or `/slipway:ship D<n> --ci <value>`, which writes that line and commits the plan before anything else.
 
 | Key | Default | What it is |
 | --- | --- | --- |
 | `ci.default` | `on`, or `off` with `forge: none` | `on`: every step pushes and the next reads the run. `at-ship`: steps push with `[skip ci]` and the ship commit gets the one run. `off`: no run at all, the only value under `forge: none`. |
+| `ci.ask` | `true` | Whether `/slipway:scope` asks for each lane's value, recommending `ci.default`. `false`: it takes `ci.default` without asking, and names it in its message. Needs Slipway 0.10.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
 | `ci.workflow` | none | The workflow file whose runs a lane reads, such as `test.yml`. None: every workflow on the commit counts. |
 | `ci.main` | `on` | Whether pushes to the default branch run CI, whatever a lane's value. |
+
+To rely on local runs alone, set all three:
+
+```json
+"ci": { "default": "off", "ask": false, "main": "off" }
+```
+
+Each lane's one proof is then `slipway run gate` on the ship commit, on the machine that ships it. `ci.main` tells Slipway not to wait for a run on the default branch; it stops none, so a workflow that starts on pushes there has to be changed in the repository.
+
+A required status check on the default branch, in a branch protection rule or a ruleset, blocks the merge of a lane that is `off`: its commits say `[skip ci]`, so the check never reports. Remove the requirement before you use `off`. A single lane that must merge under one takes `--ci on` or `--ci at-ship`.
 
 ### `release`
 

@@ -109,6 +109,64 @@ test('the step brief prints the plan\'s constraints', (t) => {
   assert.match(r.stdout, /^Refund part of an order\.\n\n### 2\. The refund endpoint\n/m);
 });
 
+/** ready(t), committed, with lane/D4 checked out and the fixture plan, `change`d, on it. */
+function laneWithPlan(t, change = (text) => text) {
+  const repo = ready(t);
+  git(repo, 'checkout', '-q', '-b', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', change(PLAN));
+  commit(repo, 'plan');
+  return repo;
+}
+
+test("lane --ci writes the plan's CI line and nothing else", (t) => {
+  const repo = laneWithPlan(t, (text) => text.replaceAll('\n', '\r\n'));
+  const before = read(repo, 'docs/plan/D4.md');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  let r = slipway(repo, ['lane', 'D4', '--ci', 'on']);
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, 'wrote docs/plan/D4.md\n', '']);
+  // The plan also says "- CI: at-ship." under "Asked at scope": that is the answer then, and stays.
+  assert.equal(read(repo, 'docs/plan/D4.md'), before.replace('- CI: at-ship\r\n- Branch', '- CI: on\r\n- Branch'));
+  assert.equal(git(repo, 'status', '--porcelain').trim(), 'M docs/plan/D4.md', 'no other file, and nothing staged');
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), head, 'it commits nothing');
+  assert.match(slipway(repo, ['lane']).stdout, /; CI: on$/m);
+  r = slipway(repo, ['lane', '--ci', 'at-ship']);
+  assert.equal(r.stdout, 'wrote docs/plan/D4.md\n', 'the lane from the branch');
+  assert.equal(read(repo, 'docs/plan/D4.md'), before);
+  r = slipway(repo, ['lane', '--ci=at-ship']);
+  assert.deepEqual([r.code, r.stdout], [0, 'unchanged docs/plan/D4.md: CI is at-ship already\n']);
+  assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+test('lane --ci refuses an unknown value, a shipped lane, and anything but off under forge none', (t) => {
+  const repo = laneWithPlan(t);
+  const refuses = (why, ...args) => {
+    const before = read(repo, 'docs/plan/D4.md');
+    const r = slipway(repo, ['lane', ...args]);
+    assert.equal(r.code, 2, args.join(' '));
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, why);
+    assert.equal(read(repo, 'docs/plan/D4.md'), before);
+  };
+  for (const value of ['sometimes', 'ON', '']) refuses(/--ci must be one of on, at-ship, off/, `--ci=${value}`);
+  refuses(/--ci needs a value/, '--ci');
+  for (const other of [['--stops'], ['--overlap'], ['--step', '2']]) refuses(/--ci goes with no other option/, '--ci', 'off', ...other);
+  refuses(/--ci is of a whole lane; name it as D4/, 'D4.2', '--ci', 'off');
+  // Another checkout's copy of the plan is not the one the lane's steps read.
+  git(repo, 'checkout', '-q', '-b', 'elsewhere');
+  refuses(/lane\/D4 is not checked out here; run it in the checkout of D4: .*-D4/, 'D4', '--ci', 'off');
+  git(repo, 'checkout', '-q', 'lane/D4');
+  write(repo, 'docs/plan/D4.md', PLAN.replace('- CI: at-ship\n- Branch', '- Branch'));
+  refuses(/docs\/plan\/D4\.md has no "- CI:" line/, '--ci', 'off');
+  write(repo, 'docs/plan/D4.md', PLAN.replace('in progress', 'shipped 2026-12-01'));
+  refuses(/D4 is shipped/, '--ci', 'off');
+  write(repo, 'docs/plan/D4.md', PLAN);
+  const config = JSON.parse(read(repo, 'slipway.config.json'));
+  write(repo, 'slipway.config.json', JSON.stringify({ ...config, forge: 'none', ci: { default: 'off' } }));
+  for (const value of ['on', 'at-ship']) refuses(/--ci must be off when forge is none/, '--ci', value);
+  assert.equal(slipway(repo, ['lane', '--ci', 'off']).code, 0);
+  assert.match(read(repo, 'docs/plan/D4.md'), /^- CI: off$/m);
+});
+
 test('the next deliverable counts the plans on the remote\'s lane branches', (t) => {
   const repo = withOrigin(t);
   assert.equal(slipway(repo, ['ledger', 'next']).stdout.trim(), 'D1');

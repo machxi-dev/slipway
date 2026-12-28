@@ -1,7 +1,7 @@
 ---
 name: build
 description: Build a lane's unchecked steps — one step-builder agent per step, one bounded review after each, confirmed findings back to the same builder, one pull request comment per step.
-argument-hint: "[D<n> | D<n>.<k>] [--one | --fix <file>]"
+argument-hint: "[D<n> | D<n>.<k>] [--ci on|at-ship|off] [--one | --fix <file>]"
 disable-model-invocation: true
 ---
 
@@ -10,6 +10,8 @@ disable-model-invocation: true
 The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read their short reports, decide continue or stop. You write no code and run no check, test or build in this context; the agents do. They run in the background: start one, end the turn, and its completion notice starts the next; when the call itself returns the report, go on in the same turn. One builder at a time: start none, and review nothing, while one is running; the plan's boxes and `git log` say what is done. A tool named here that you do not see may be deferred: look for it with ToolSearch before calling it missing.
 
 **A fix-forward**, `--fix <file>`, builds no step. After steps 1 and 2, Read the file and start one new `slipway:step-builder`, as step 3 does, with this prompt: `D<n>`, "fix-forward: build no step and tick nothing; do only this", the file's text, and "commit `fix(<scope>): D<n> auto — <what>`; write no decisions line and amend no record or plan: report what needs one instead". The text may ask for a merge of the default branch whose conflicts need reading: the merge is then that commit. Steps 4 to 6 follow once, as for a step, except: the commit ticks nothing; a merge's reviewers are given its hash and `git show --remerge-diff <hash>`, which prints what the resolution changed; the findings commit is `fix(<scope>): D<n> auto review findings`; the comment begins `D<n> fix reviewed:`. Then step 8, which says why when the builder made no commit.
+
+**`--ci <value>`** is the operator's: once step 1 finds the lane `in progress` in this checkout, and before anything else, `slipway lane D<n> --ci <value>`. `wrote <plan>`: `git commit -m "docs(plan): D<n> CI <value>" <plan>`, with `-m "[skip ci]"` before the path unless the value is `on`, and push it where there is a remote. `unchanged`: go on. Refused: stop and say why.
 
 1. **The lane.** Run `slipway lane`, with `D<n>` alone when an argument names one (never `D<n>.<k>`: that prints the step's text, which is the builder's). The lane comes from the current branch; elsewhere the argument names it. It prints the status, `CI:`, the branch, the plan, the decisions file, the worktree and the next step.
    - The branch printed as `(checked out)`: this session is in the lane's checkout, whatever the worktree line says. Go on.
@@ -32,4 +34,4 @@ The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read thei
 
 Under `CI: on` the builder reads the last run itself before it builds; you never wait for CI.
 
-Never: run `slipway run`, a test or a build here; edit code, the plan or the decisions file yourself; build two steps at once; let a builder review its own diff; review a step twice; push or merge the default branch.
+Never: run `slipway run`, a test or a build here; edit code, the plan (`--ci` aside) or the decisions file yourself; build two steps at once; let a builder review its own diff; review a step twice; push or merge the default branch.

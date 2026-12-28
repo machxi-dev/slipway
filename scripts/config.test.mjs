@@ -46,7 +46,7 @@ test('a minimal config takes every default', () => {
   assert.equal(c.forge, 'github');
   assert.deepEqual(c.docs, { records: 'docs/adr', plans: 'docs/plan', digests: 'docs/rules', specs: 'docs/specs' });
   assert.deepEqual(c.lane, { branch: 'lane/D{n}', worktree: '../{repo}-D{n}', copy: [], setup: null });
-  assert.deepEqual(c.ci, { default: 'on', workflow: null, main: 'on' });
+  assert.deepEqual(c.ci, { default: 'on', ask: true, workflow: null, main: 'on' });
   assert.equal(c.merge, 'merge-commit');
   assert.deepEqual(c.areas, {});
 });
@@ -56,6 +56,13 @@ test('forge none defaults CI to off and refuses any other value', () => {
   assert.deepEqual(problemsOf({ ...minimal(), forge: 'none', ci: { default: 'at-ship' } }), [
     'ci.default: must be "off" when forge is "none" (§3.3)',
   ]);
+});
+
+test('ci.ask is true by default', () => {
+  const withCi = (ci) => ({ ...minimal(), ci });
+  for (const raw of [minimal(), withCi({}), withCi({ default: 'at-ship' }), withCi({ ask: true })]) assert.equal(normalize(raw).ci.ask, true);
+  assert.deepEqual(normalize(withCi({ default: 'off', ask: false })).ci, { default: 'off', ask: false, workflow: null, main: 'on' });
+  for (const ask of ['false', 0, null]) assert.deepEqual(problemsOf(withCi({ ask })), ['ci.ask: must be one of true, false']);
 });
 
 test('the three commands the skills call are required', () => {

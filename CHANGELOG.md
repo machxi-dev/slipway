@@ -2,6 +2,13 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## Unreleased
+
+### Added
+
+- `--ci on|at-ship|off` on `/slipway:build` and `/slipway:ship` sets when CI runs for one lane: it writes the plan's `- CI:` line and commits the plan before anything else. `slipway lane D<n> --ci <value>` is the command behind it, which writes the line in the lane's checkout and commits nothing. `--prepare` refuses the flag (record 0009, §4.6).
+- `ci.ask` in `slipway.config.json`, `true` by default. With `false`, `/slipway:scope` takes `ci.default` for each lane without asking, and names it in its one message. A config that sets it needs this version: 0.9 refuses the key as unknown (record 0009, §4.6).
+
 ## 0.9.1 — 2026-12-28
 
 ### Changed

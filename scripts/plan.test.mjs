@@ -33,6 +33,8 @@ test('a step is ticked and a header line set in place', () => {
   assert.equal(t.split('\n').length, PLAN.split('\n').length);
   assert.match(setHeader(PLAN, 'Status', 'shipped 2026-11-27'), /^- Status: shipped 2026-11-27$/m);
   assert.throws(() => setHeader(PLAN, 'Nope', 'x'), /no "- Nope:" line/);
+  const crlf = PLAN.replaceAll('\n', '\r\n');
+  assert.equal(setHeader(crlf, 'CI', 'off'), crlf.replace('- CI: at-ship\r\n- Branch', '- CI: off\r\n- Branch'), 'the line ends stay');
 });
 
 test('the plan template parses once rendered', () => {

@@ -1,6 +1,6 @@
 # 0009. A lane's environment, and CI by flag
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-27
 - Supersedes: none
 
