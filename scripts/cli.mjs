@@ -9,7 +9,7 @@ import { acceptRecord, newRecord } from './records.mjs';
 import { addRow, findLane, generateLedger, laneStops, nextDeliverable, overlapWarnings, parseLaneArg, setCi, setStatus, shipRow, stepBrief } from './lane.mjs';
 import { digest } from './digest.mjs';
 import { docsCheck } from './docs-check.mjs';
-import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree } from './worktree.mjs';
+import { cleanOutside, cleanWorktrees, makeWorktree, removeWorktree, startLane } from './worktree.mjs';
 import { forge } from './forge.mjs';
 import { CHANGELOG, bump, notes, tag } from './release.mjs';
 import { runAuto } from './auto.mjs';
@@ -74,7 +74,10 @@ const USAGE = `usage: slipway <verb> [args]
   docs-check             the ledger, plans, decisions, records, digests, specs and byte budgets
   worktree [D<n>]        make the lane's worktree on its plan's branch (here, or on a branch here or on
                          origin), copy lane.copy into it and run lane.setup
-  worktree remove D<n>   remove a shipped lane's worktree and branch; a folder a shell still holds
+  worktree start [D<n>]  run lane.start in the lane's checkout, or its worktree, and exit with its code; makes
+                         no worktree, and does nothing where the config names no lane.start
+  worktree remove D<n>   remove a shipped lane's worktree and branch, running lane.teardown first, once nothing
+                         refuses the removal; when it fails nothing is removed. A folder a shell still holds
                          is left, with worktree clean (and an rmdir) to run once that shell is closed
   worktree clean [D<n>]  the operator's command, run by no skill: delete the empty folders shipped
                          lanes' worktrees left (or D<n>'s); a folder not empty, held or still a
@@ -336,8 +339,14 @@ const verbs = {
     const { root, config } = setup(cwd);
     if (args[0] === 'remove') {
       if (args.length !== 2) throw new UsageError('usage: slipway worktree remove D<n>');
-      removeWorktree(root, config, args[1], { log: out });
+      removeWorktree(root, config, args[1], { pluginRoot, log: out });
       return 0;
+    }
+    if (args[0] === 'start') {
+      if (args.length > 2) throw new UsageError('usage: slipway worktree start [D<n>]');
+      const code = startLane(root, config, args[1], { pluginRoot, log: out });
+      if (code) out(`lane.start exited ${code}`);
+      return code ?? 0;
     }
     if (args[0] === 'clean') {
       if (args.length > 2) throw new UsageError('usage: slipway worktree clean [D<n>]');

@@ -45,7 +45,7 @@ test('a minimal config takes every default', () => {
   assert.equal(c.defaultBranch, 'main');
   assert.equal(c.forge, 'github');
   assert.deepEqual(c.docs, { records: 'docs/adr', plans: 'docs/plan', digests: 'docs/rules', specs: 'docs/specs' });
-  assert.deepEqual(c.lane, { branch: 'lane/D{n}', worktree: '../{repo}-D{n}', copy: [], setup: null });
+  assert.deepEqual(c.lane, { branch: 'lane/D{n}', worktree: '../{repo}-D{n}', copy: [], setup: null, start: null, teardown: null });
   assert.deepEqual(c.ci, { default: 'on', ask: true, workflow: null, main: 'on' });
   assert.equal(c.merge, 'merge-commit');
   assert.deepEqual(c.areas, {});
@@ -55,6 +55,22 @@ test('forge none defaults CI to off and refuses any other value', () => {
   assert.equal(normalize({ ...minimal(), forge: 'none' }).ci.default, 'off');
   assert.deepEqual(problemsOf({ ...minimal(), forge: 'none', ci: { default: 'at-ship' } }), [
     'ci.default: must be "off" when forge is "none" (§3.3)',
+  ]);
+});
+
+test('lane.start and lane.teardown are optional commands', () => {
+  const lane = (more) => ({ ...minimal(), lane: more });
+  for (const raw of [minimal(), lane({ setup: 'make db' }), lane({ start: null, teardown: null })]) {
+    const c = normalize(raw);
+    assert.equal(c.lane.start, null);
+    assert.equal(c.lane.teardown, null);
+  }
+  const c = normalize(lane({ start: 'make up', teardown: 'make down' }));
+  assert.equal(c.lane.start, 'make up');
+  assert.equal(c.lane.teardown, 'make down');
+  assert.deepEqual(problemsOf(lane({ start: '', teardown: ['make down'] })), [
+    'lane.start: must be a non-empty string or null',
+    'lane.teardown: must be a non-empty string or null',
   ]);
 });
 

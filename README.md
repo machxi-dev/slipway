@@ -31,6 +31,8 @@ One session can run a deliverable from plan to ship: scope moves it into the del
 
 Each deliverable's plan says when CI runs for it: `on` for every step, `at-ship` for the ship alone, or `off`. Scope asks, or takes the project's default where `ci.ask` in the config is `false`. To change it for one deliverable, add `--ci on`, `--ci at-ship` or `--ci off` to `/slipway:build` or `/slipway:ship`.
 
+Deliverables can share the services that already run on your machine, such as a database server, each with data of its own. Three commands of yours in the config see to it: `lane.setup` makes what the deliverable needs, `lane.start` makes sure that it is running, by `slipway worktree start`, and `lane.teardown` removes it when `slipway worktree remove D<n>` removes the shipped deliverable's worktree. The [configuration page](https://machxi-dev.github.io/slipway/guide/configuration#lane) has an example.
+
 To see where a deliverable's time went, run `slipway report D<n> --times`: how often each command ran for each step and how long it took, beside the time the step took to build. It reads a log that `slipway run` keeps in the repository's git directory, on your machine only, so it has the runs made there, and still has them after the worktree is gone.
 
 ## Working through a queue

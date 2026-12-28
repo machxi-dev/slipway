@@ -47,7 +47,59 @@ A lane is a branch, a worktree and a draft pull request per deliverable.
 | `lane.branch` | `lane/D{n}` | The lane's branch name; `{n}` is the deliverable's number, exactly once. |
 | `lane.worktree` | `../{repo}-D{n}` | Where the lane's worktree goes, relative to the repository; `{repo}` is its folder name. |
 | `lane.copy` | `[]` | Untracked files to copy into a new worktree, such as `.env`. A file the checkout lacks is skipped and named; contents are never printed. |
-| `lane.setup` | none | A command run once when a lane's worktree is made, with `SLIPWAY_LANE` (`d45`) and `SLIPWAY_BRANCH` set: a database per lane, a compose project, or nothing. |
+| `lane.setup` | none | A command run once when a lane's worktree is made, with `SLIPWAY_LANE` (`d45`) and `SLIPWAY_BRANCH` set: a database per lane, a compose project, or nothing. `slipway auto` runs it again, in a checkout of its own and with the same two variables, for its gate on a ship commit. |
+| `lane.start` | none | A command that makes sure what the lane needs is running, with the same variables. `slipway worktree start [D<n>]` runs it in the lane's checkout and exits with its code. It must be safe to run again, and must return. Needs Slipway 0.10.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
+| `lane.teardown` | none | A command that removes what belongs to this lane alone, with the same variables. `slipway worktree remove D<n>` runs it in the lane's worktree, after every check that would refuse the removal and before the folder goes. When it fails, nothing is removed, and the same command goes on later. Needs Slipway 0.10.0 or later, as `lane.start` does. |
+
+`SLIPWAY_LANE` is set where `lane.branch` matches the branch's name. On a branch with another name, which its plan's `- Branch:` line gives, only `SLIPWAY_BRANCH` is.
+
+#### Lanes that share a database server
+
+Lanes can use the services that already run on your machine. Share the server, never the data: each lane gets a database of its own, named from `SLIPWAY_LANE`. With a PostgreSQL server that is already up:
+
+```json
+"lane": {
+  "copy": [".env"],
+  "setup": "node --env-file=.env scripts/lane-db.mjs create",
+  "start": "node --env-file=.env scripts/lane-db.mjs check",
+  "teardown": "node --env-file=.env scripts/lane-db.mjs drop"
+}
+```
+
+`scripts/lane-db.mjs` is yours, in your repository. `.env` has the server's `PGHOST`, `PGUSER` and `PGPASSWORD`:
+
+```js
+import { spawnSync } from 'node:child_process';
+
+// Without a lane there is no name to make or drop.
+const lane = process.env.SLIPWAY_LANE ?? '';
+if (!/^d\d+$/.test(lane)) throw new Error('SLIPWAY_LANE names no lane');
+const db = `app_${lane}`;
+
+const run = (command, ...args) => spawnSync(command, args, { stdio: 'inherit' }).status ?? 1;
+const check = () => run('psql', '--dbname', db, '--command', 'select 1');
+const steps = {
+  create: () => check() && run('createdb', db), // only where it is not there yet
+  check,
+  drop: () => run('dropdb', '--if-exists', db),
+};
+process.exitCode = steps[process.argv[2]]();
+```
+
+- **`lane.setup`** makes the database, and has to accept one that is there already, since `slipway auto` runs it again for its gate.
+- **`lane.start`** checks that the server answers. It may also start it, with your container engine's own command, where a restart of the machine stopped it.
+- **`lane.teardown`** drops the lane's database and leaves the server running for the other lanes. What it deletes does not come back, so name it from `SLIPWAY_LANE` and nothing else, and stop where that is not set, as the script does. It may run twice, so it has to accept that the database is gone, and it must leave no change in the worktree that git shows, since git then keeps the worktree. A worktree whose folder you deleted by hand is not torn down, and the command says so.
+
+The commands under `commands` get `SLIPWAY_LANE` too, so your tests can find the same database by the same name.
+
+`lane.start` may start your application as well, from the lane's own worktree and on a port of its own, so that it stays up between steps. Never point a lane at the application that runs from your main checkout: that is other code. Four things to get right:
+
+- `lane.start` has to return. Start the application in the background, detached, with its output in a file git ignores: a process that keeps the command's own output open can keep whatever waits for the command waiting.
+- A second run finds the application running and leaves it, or restarts it when it does not load changed code by itself.
+- `lane.teardown` stops it. On Windows, a process that still runs in the worktree keeps the folder from being deleted.
+- The gate starts its own, since it proves a commit and not what happens to be running.
+
+`lane.copy` puts the same `.env` into every lane, where Claude and the commands it runs can read it. Keep development credentials in it only, never those of a production system.
 
 ### `commands`
 

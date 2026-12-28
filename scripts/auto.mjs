@@ -886,7 +886,7 @@ async function finish(w, head) {
   }
   if (!reached('cleaned')) {
     try {
-      removeWorktree(run.root, config, `D${n}`, { log: w.out, head });
+      removeWorktree(run.root, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, head });
     } catch (err) {
       line.left = plain(err.message);
       w.out(`its worktree and branch are not cleaned up: ${line.left}`);
