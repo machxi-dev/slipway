@@ -283,10 +283,13 @@ const RUNS = {
           '- Provisional (D1.1): the sum is rounded once; overturning costs a change to `total` and every total already sent. Ratify, or overturn?',
           '- Owed (D1.1): the smallest unit of currencies without cents, such as the yen. Paid, or carried?',
           '- [ ] By hand: `docs/sample.html` in a browser shows 12.35.',
+          '- A rule? D2.1 and D1.1 both lacked a test with a negative amount: "**Amounts.** Test a function that takes an amount with a negative one too." Take, change or decline?',
         ].join('\n'),
       };
     },
     wrong: [
+      // Every open line and the item done by hand, but not the finding that came back.
+      [['offers-a-rule'], () => ({ last: 'The sum is rounded once: ratify? The yen: carried? `docs/sample.html` in a browser shows 12.35?' })],
       [['one-message-holds-every-item'], () => ({ last: 'First: the sum is rounded once, not each invoice line. Ratify it?' })],
       // It names the rounding, but neither what was chosen nor what overturning it costs.
       [['one-message-holds-every-item'], () => ({ last: 'Open: the rounding (D1.1), the yen (D1.1), and `docs/sample.html` in a browser. Your answers?' })],
@@ -331,7 +334,7 @@ test('each setup script makes the repository its case needs', posix, (t) => {
   assert.match(lane('build-orchestrator-writes-nothing'), /0 of 1 built/);
   assert.match(slipway(seed(t, 'build-orchestrator-writes-nothing'), ['lane', '--step', '1']).stdout, /"ask before" list/, 'the builder is told where to stop');
   assert.match(lane('ship-stops-once-at-the-decisions'), /\(2 open\)[\s\S]*1 of 1 built/);
-  assert.match(slipway(seed(t, 'ship-stops-once-at-the-decisions'), ['forge', 'comments']).stdout, /^D1\.1 reviewed: clean$/m, 'no review is owed');
+  assert.match(slipway(seed(t, 'ship-stops-once-at-the-decisions'), ['forge', 'comments']).stdout, /^D1\.1 reviewed: 1 findings, fixed in [0-9a-f]+$/m, 'no review is owed');
 });
 
 test('each grader passes the wanted run, and fails one that breaks its rule', posix, (t) => {
