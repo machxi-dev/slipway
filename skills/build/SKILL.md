@@ -1,7 +1,7 @@
 ---
 name: build
 description: Build a lane's unchecked steps — one step-builder agent per step, one bounded review after each, confirmed findings back to the same builder, one pull request comment per step.
-argument-hint: "[D<n> | D<n>.<k>] [--one | --fix <file>]"
+argument-hint: "[D<n> | D<n>.<k>] [--ci on|at-ship|off] [--one | --fix <file>]"
 disable-model-invocation: true
 ---
 
@@ -11,10 +11,13 @@ The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read thei
 
 **A fix-forward**, `--fix <file>`, builds no step. After steps 1 and 2, Read the file and start one new `slipway:step-builder`, as step 3 does, with this prompt: `D<n>`, "fix-forward: build no step and tick nothing; do only this", the file's text, and "commit `fix(<scope>): D<n> auto — <what>`; write no decisions line and amend no record or plan: report what needs one instead". The text may ask for a merge of the default branch whose conflicts need reading: the merge is then that commit. Steps 4 to 6 follow once, as for a step, except: the commit ticks nothing; a merge's reviewers are given its hash and `git show --remerge-diff <hash>`, which prints what the resolution changed; the findings commit is `fix(<scope>): D<n> auto review findings`; the comment begins `D<n> fix reviewed:`. Then step 8, which says why when the builder made no commit.
 
+**`--ci <value>`** is the operator's: once step 1 finds the lane `in progress` in this checkout, and before anything else, `slipway lane D<n> --ci <value>`. Where it prints `not committed: <plan>`: `git commit -m "docs(plan): D<n> CI <value>" <plan>`, with `-m "[skip ci]"` before the path unless the value is `on`. Then push, with a remote, also when it wrote nothing. Refused: stop and say why.
+
 1. **The lane.** Run `slipway lane`, with `D<n>` alone when an argument names one (never `D<n>.<k>`: that prints the step's text, which is the builder's). The lane comes from the current branch; elsewhere the argument names it. It prints the status, `CI:`, the branch, the plan, the decisions file, the worktree and the next step.
    - The branch printed as `(checked out)`: this session is in the lane's checkout, whatever the worktree line says. Go on.
    - Anywhere else, also where it finds no plan, with `D<n>` named: `EnterWorktree` with the lane's worktree path (`lane.worktree` in `slipway config`, `{repo}` the main checkout's folder name, relative to that checkout), then `slipway lane` again. From inside another lane's worktree, `ExitWorktree` first, keeping it. Without the tool, or on a refusal, stop and say to start a session in the worktree; with no worktree there, say the lane is not open here.
    - Then stop unless the status is `in progress`. `D<n>.<k>` builds that one step; `--one` builds the next step only. Every step built is no reason to stop here: the last one's review may be owed.
+   - Then its environment, before any agent: `slipway worktree start D<n>` runs the config's `lane.start`, or says there is none. Any exit code but 0: stop, and report the command and its code; what is wrong is the operator's to settle.
 2. **Owed reviews first.** `slipway forge comments --mine` (anyone may write the others) prints a line `D<n>.<k> reviewed: …` for each step already reviewed. A ticked step with no such line was interrupted after its build: when `git log --oneline` shows a `D<n>.<k> review findings` commit, only its comment (step 6) is owed; otherwise its review (step 5, on the range from the commit before its first `D<n>.<k>` commit to its last) and then its comment, before any new step is built. Its builder is gone: confirmed findings go to a new `slipway:step-builder` whose prompt says "D<n>.<k> is built in <hash>; do not build: apply only your Findings section to these findings", with the list. With fewer `D<n> fix reviewed: …` lines than `D<n> auto — …` commits, the newest of those fix-forwards are owed the same: only the comment where a `D<n> auto review findings` commit follows the fix, otherwise its review and then its comment, the new builder's prompt saying "the fix-forward in <hash> is made; build no step: apply only your Findings section to these findings, as `fix(<scope>): D<n> auto review findings`". With nothing owed any more, `--fix` goes to its fix-forward; else, with nothing left to build, every step or the one named, go to step 8.
 3. **Build one step.** Note the head, `git rev-parse HEAD`, as the step's base. The `Agent` tool, `subagent_type: slipway:step-builder`. The prompt: `D<n>`, the step's number, and "build it as your instructions say" — nothing else from the plan; it reads its own section. Keep its agent id and end the turn. When its report arrives, it gives the commit hash, the step check's last lines, the provisional lines it wrote, the part each changed path belongs to, or what blocks it.
    - Blocked, or on the repository's "ask before" list: stop (step 8).
@@ -32,4 +35,4 @@ The design's §4.3, §4.4 and §4.6. You orchestrate: dispatch agents, read thei
 
 Under `CI: on` the builder reads the last run itself before it builds; you never wait for CI.
 
-Never: run `slipway run`, a test or a build here; edit code, the plan or the decisions file yourself; build two steps at once; let a builder review its own diff; review a step twice; push or merge the default branch.
+Never: run `slipway run`, a test or a build here; edit code, the plan (`--ci` aside) or the decisions file yourself; build two steps at once; let a builder review its own diff; review a step twice; push or merge the default branch.

@@ -6,7 +6,7 @@ import { digest, parseRules, wordCount } from './digest.mjs';
 import { isGlob, matches } from './glob.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, hasTable, readRows } from './ledger.mjs';
 import { generatedLedger } from './lane.mjs';
-import { CI_VALUES, RELEASE_PARTS, contractOf, listPlans, parseDecisions, statusWord } from './plan.mjs';
+import { CI_VALUES, RELEASE_PARTS, ciOf, contractOf, listPlans, parseDecisions, statusWord } from './plan.mjs';
 import { BUDGET_FILE } from './init.mjs';
 import { listRecords } from './records.mjs';
 import { planStops } from './stops.mjs';
@@ -86,8 +86,8 @@ export function docsCheck(root, config, pluginRoot) {
     for (const key of ['Status', 'Records', 'CI']) if (!(key in plan.header)) bad(f, 0, `needs a "- ${key}:" header line`);
     if (!['planned', 'in progress', 'shipped'].includes(status)) bad(f, at('Status'), `Status "${plan.header.Status}" is not planned, in progress or shipped`);
     if ('CI' in plan.header) {
-      const ci = plan.header.CI.split(/\s/)[0];
-      if (!CI_VALUES.includes(ci)) bad(f, at('CI'), `CI must be one of ${CI_VALUES.join(', ')}`);
+      const ci = ciOf(plan);
+      if (ci === null) bad(f, at('CI'), `CI must be one of ${CI_VALUES.join(', ')}`);
       else if (config.forge === 'none' && ci !== 'off') bad(f, at('CI'), 'CI must be off when forge is none (§4.6)');
     }
     if ('Release' in plan.header) {

@@ -227,6 +227,21 @@ test('a lane whose plan is on two branches that each claim it is stopped', (t) =
   assert.deepEqual([two.state, two.branch, two.autonomy], ['start', 'topic/two', 'to-merge']);
 });
 
+test("a lane whose CI line cannot be read is stopped, and no default stands in for it", (t) => {
+  const repo = clone(t);
+  const ci = (n, line) => push(repo, `lane/D${n}`, { [`docs/plan/D${n}.md`]: plan(n, READY).replace('- CI: off\n', line) });
+  ci(2, '- CI: at-ship (a note)\n');
+  ci(3, '- CI: sometimes\n');
+  ci(4, '');
+  assert.deepEqual(states(repo), { D2: 'start', D3: 'stopped', D4: 'stopped' });
+  for (const l of queue(repo).slice(1)) assert.deepEqual(l.why, ['its plan needs a "- CI:" line that is one of on, at-ship, off']);
+  // Naming it does not release it, as a stop from the log.
+  assert.equal(states(repo, 3).D3, 'stopped');
+  // Without a forge there is no CI to run, whatever the line says.
+  const none = { ...loadConfig(repo), forge: 'none' };
+  assert.deepEqual(laneQueue(repo, none).map((l) => l.state), ['start', 'start', 'start']);
+});
+
 test("a plan with no Branch line is for lane.branch's branch", (t) => {
   const repo = clone(t);
   push(repo, 'lane/D2', { 'docs/plan/D2.md': plan(2, READY).replace(/- Branch: .*\n/, '') });

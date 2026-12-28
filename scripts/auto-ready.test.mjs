@@ -59,7 +59,7 @@ test('a red gate gets two fixes and no third', async (t) => {
 test('with CI on the run on the pushed head is waited for, and a red one is fixed forward', async (t) => {
   const y = yard(t, { forge: 'github' });
   y.lane(2, { ci: 'on' });
-  y.lane(3, { ci: 'at-ship' });
+  y.lane(3, { ci: 'at-ship (the runs cost money)' });
   y.forge();
   assert.equal(await y.run({ graceMs: 60_000 }), 0);
   assert.deepEqual(y.prompts(), ['/slipway:build D2.1', '/slipway:build D2 --fix', '/slipway:build D3.1'], y.out.join('\n'));

@@ -136,12 +136,14 @@ export function normalize(raw, file = CONFIG_FILE) {
   }
 
   const laneIn = section(raw.lane, 'lane');
-  known(laneIn, 'lane', ['branch', 'worktree', 'copy', 'setup']);
+  known(laneIn, 'lane', ['branch', 'worktree', 'copy', 'setup', 'start', 'teardown']);
   const lane = {
     branch: str(laneIn.branch, 'lane.branch', 'lane/D{n}'),
     worktree: str(laneIn.worktree, 'lane.worktree', '../{repo}-D{n}'),
     copy: strings(laneIn.copy, 'lane.copy', []),
     setup: str(laneIn.setup, 'lane.setup', null, { nullable: true }),
+    start: str(laneIn.start, 'lane.start', null, { nullable: true }),
+    teardown: str(laneIn.teardown, 'lane.teardown', null, { nullable: true }),
   };
   for (const key of ['branch', 'worktree']) {
     if (isString(lane[key]) && lane[key].split('{n}').length !== 2) bad(`lane.${key}`, 'must contain {n} exactly once');
@@ -172,9 +174,10 @@ export function normalize(raw, file = CONFIG_FILE) {
   const proof = { documents: globs(proofIn.documents, 'proof.documents', 'docs/**') };
 
   const ciIn = section(raw.ci, 'ci');
-  known(ciIn, 'ci', ['default', 'workflow', 'main']);
+  known(ciIn, 'ci', ['default', 'ask', 'workflow', 'main']);
   const ci = {
     default: oneOf(ciIn.default, 'ci.default', CI_VALUES, forge === 'none' ? 'off' : 'on'),
+    ask: oneOf(ciIn.ask, 'ci.ask', [true, false], true),
     workflow: str(ciIn.workflow, 'ci.workflow', null, { nullable: true }),
     main: oneOf(ciIn.main, 'ci.main', CI_MAIN_VALUES, 'on'),
   };

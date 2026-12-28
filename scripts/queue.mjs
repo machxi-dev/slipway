@@ -7,7 +7,7 @@ import { CONFIG_FILE, ConfigError, normalize } from './config.mjs';
 import { commonDir, remoteBranches, remoteHead, showFile } from './git.mjs';
 import { laneStops, openLanes } from './lane.mjs';
 import { RUNNER_LOCK, acquire } from './lock.mjs';
-import { contractOf } from './plan.mjs';
+import { CI_VALUES, ciOf, contractOf } from './plan.mjs';
 import { needStops } from './stops.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
@@ -170,7 +170,7 @@ export function shipSessionOf(root, own, head) {
 }
 
 /** Where a lane stands, as { state, why, waitsFor, logged }: see laneQueue. */
-function standing({ root, lane, known, events, head, named, began }) {
+function standing({ root, config, lane, known, events, head, named, began }) {
   const { n, plan, status, branch } = lane;
   const contract = contractOf(plan);
   const at = (state, why = [], { waitsFor = [], logged = false } = {}) => ({ state, why, waitsFor, logged });
@@ -179,6 +179,8 @@ function standing({ root, lane, known, events, head, named, began }) {
   // An `Autonomy:` nobody can read may have been meant as to-merge, so it is told and not taken for `off`.
   if (contract.autonomy === 'off' && !contract.problems.some((p) => p.key === 'Autonomy')) return at('off');
   if (contract.problems.length) return at('stopped', contract.problems.map((p) => p.message));
+  // No default stands in for the plan's own word (record 0009). Without a forge there is no run, whatever it says.
+  if (config.forge !== 'none' && ciOf(plan) === null) return at('stopped', [`its plan needs a "- CI:" line that is one of ${CI_VALUES.join(', ')}`]);
   if (lane.names !== branch) return at('stopped', [`its plan is for the branch ${lane.names}, and is on ${branch}`]);
   const { stops } = needStops(known, n);
   if (stops.length) return at('stopped', stops);
@@ -224,7 +226,7 @@ export function laneQueue(root, config, { named = [], events = readLog(root), be
     .filter((lane) => lane.claims.length > 1 || ['planned', 'in progress', 'shipped'].includes(lane.status))
     .map((lane) => {
       const head = execFileSync('git', ['rev-parse', '--verify', lane.ref], { cwd: root, encoding: 'utf8' }).trim();
-      const stand = standing({ root, lane, known, events, head, named, began });
+      const stand = standing({ root, config, lane, known, events, head, named, began });
       // After the ship commit the check would name that commit's own files (§4.2).
       const read = stand.state !== 'off' && lane.status !== 'shipped';
       const { stops, warnings } = read ? laneStops(root, config, lane, { lanes, known }) : { stops: [], warnings: [] };

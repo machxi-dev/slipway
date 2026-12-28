@@ -12,7 +12,7 @@ import { forge, hasMergeQueue, mergeProblem, mergedAs, openPullRequest, publishR
 import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile, unwatchedFiles } from './git.mjs';
 import { generateLedger, laneStops, openLanes, setStatus } from './lane.mjs';
 import { notify } from './notify.mjs';
-import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
+import { branchOf, ciOf, contractOf, decisionsName, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
 import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, shipSessionOf, spent, tamperedLanes } from './queue.mjs';
 import { notes, releasePart, shipProblems, tag, takenTags, versionFiles } from './release.mjs';
 import { runCommand } from './run.mjs';
@@ -20,7 +20,7 @@ import { literal, masked } from './secrets.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles, notNamed, stopPathOf } from './stops.mjs';
 import { duration } from './times.mjs';
-import { commitCheckout, makeWorktree, removeWorktree } from './worktree.mjs';
+import { commitCheckout, makeWorktree, removeWorktree, startLane } from './worktree.mjs';
 
 /** How often a red gate or CI run is fixed forward before it stops the lane. */
 const MAX_FIXES = 2;
@@ -30,7 +30,7 @@ const OUTPUT_TAIL = 12_000;
 const WORDS = 4000;
 const MOST_SAID = 10;
 
-/** Ends the lane, not the run. `more` has { words, red, decide, security, limits, fit, ship }, the fields of the log's `stop` event. */
+/** Ends the lane, not the run. `more` has { words, red, decide, security, limits, fit, ship, left }, the fields of the log's `stop` event. */
 class Stop extends Error {
   constructor(reason, more = {}) {
     super(reason);
@@ -181,8 +181,8 @@ function laneWork(run, lane, config) {
   const { n, branch } = lane;
   const dir = laneWorktree(config, run.root, n);
   const main = `refs/remotes/origin/${config.defaultBranch}`;
-  const named = headerValue(lane.plan, 'CI');
-  const ci = config.forge === 'none' ? 'off' : CI_VALUES.includes(named) ? named : config.ci.default;
+  // The queue starts no lane whose value cannot be read.
+  const ci = config.forge === 'none' ? 'off' : ciOf(lane.plan);
   const skip = ci === 'on' ? [] : ['-m', '[skip ci]'];
   return { run, lane, n, config, dir, branch, main, ci, skip, waits: 0, url: null, ours: false, out: (line) => run.out(`D${n}: ${line}`) };
 }
@@ -251,6 +251,30 @@ async function stage(w, name, work) {
   const result = await work();
   log(w, { event: 'stage', stage: name, done: true });
   return result;
+}
+
+/**
+ * Run lane.start in the lane's worktree (record 0009), by the config the runner obeys and never the lane's. So it runs
+ * only where the default branch is merged in, which brought the scripts that config names. It may commit nothing and leave
+ * nothing git shows: that would be in what the gate proves, and be taken for a session's work or the operator's.
+ */
+async function startEnvironment(w) {
+  const { run, n, config, dir } = w;
+  if (!config.lane.start) return;
+  const [head, left, had] = [headOf(w), printOf(dir), dirtyFiles(dir)];
+  const code = startLane(dir, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, obey: true });
+  await alive(run);
+  const now = dirtyFiles(dir);
+  const added = now.filter((f) => !had.includes(f));
+  const why = [
+    ...(code ? [`ended with exit code ${code}`] : []),
+    ...(headOf(w) === head ? [] : [`moved the worktree from ${short(head)} to ${short(headOf(w))}`]),
+    ...(printOf(dir) === left ? [] : [`changed files git shows: ${(added.length ? added : now).slice(0, 5).join(', ') || had.slice(0, 5).join(', ')}`]),
+  ];
+  if (!why.length) return;
+  // `left` as it was before: what the command left is no session's, so it stops the lane until it is taken out.
+  const decide = why.length > 1 || !code ? 'where it writes instead, as in a file git ignores. Take out what it left.' : undefined;
+  throw new Stop(`lane.start in ${dir} ${why.join(', and ')}`, { left, decide });
 }
 
 /** The lane's worktree, made or taken up, on origin's commit, and rid of what a run that was cut off left half done. */
@@ -589,11 +613,14 @@ const greenGate = (w, head, alone) => ownEvents(w.run.root, w.n).findLast((e) =>
 /**
  * The gate on the lane's head, its output in a file. Null when it is green, else { what, said, where, output }. It runs
  * in the lane's worktree or, `alone`, in a checkout of that commit made for it, where no green gate from the worktree
- * counts.
+ * counts. The lane's environment is started first, from its worktree in either case.
  */
 async function redGate(w, head, alone) {
   const { run, n, config, branch } = w;
   if (greenGate(w, head, alone)) return null;
+  await startEnvironment(w);
+  // The command may have had git look away from a file, which no print of the worktree shows.
+  if (!alone) onlyTheHead(w);
   const file = path.join(commonDir(run.root), 'slipway', `gate-D${n}.log`);
   mkdirSync(path.dirname(file), { recursive: true });
   const place = alone ? commitCheckout(run.root, config, n, head, { pluginRoot: run.pluginRoot, branch, log: w.out }) : { path: w.dir, drop() {} };
@@ -706,6 +733,9 @@ async function prove(w) {
 async function buildLane(w) {
   await open(w);
   const merged = await mergeDefault(w);
+  // A merge that has to wait for what a session left has this wait too, up to the gate: until then the scripts that
+  // lane.start calls may not be there. The sessions before it start what the worktree's own config names (record 0009).
+  if (merged) await startEnvironment(w);
   await checkFit(w);
   await buildSteps(w);
   if (!merged) {
@@ -886,7 +916,7 @@ async function finish(w, head) {
   }
   if (!reached('cleaned')) {
     try {
-      removeWorktree(run.root, config, `D${n}`, { log: w.out, head });
+      removeWorktree(run.root, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, head, obey: true });
     } catch (err) {
       line.left = plain(err.message);
       w.out(`its worktree and branch are not cleaned up: ${line.left}`);

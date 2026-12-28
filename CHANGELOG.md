@@ -2,6 +2,27 @@
 
 All notable changes to Slipway are recorded here. Versions follow [semver](https://semver.org); the version in `.claude-plugin/plugin.json` is what consumers pin.
 
+## Unreleased
+
+### Added
+
+- `--ci on|at-ship|off` on `/slipway:build` and `/slipway:ship` sets when CI runs for one lane: it writes the plan's `- CI:` line and commits the plan before anything else. `slipway lane D<n> --ci <value>` is the command behind it, which writes the line in the lane's checkout and commits nothing; it refuses a plan with another change that is not committed. `--prepare` refuses the flag (record 0009, §4.6).
+- `ci.ask` in `slipway.config.json`, `true` by default. With `false`, `/slipway:scope` takes `ci.default` for each lane without asking, and names it in its one message. A config that sets it needs this version: 0.9 refuses the key as unknown (record 0009, §4.6).
+- `lane.start` in `slipway.config.json`, a command that makes sure what a lane needs is running, and `slipway worktree start [D<n>]`, which runs it in the lane's checkout and exits with its code. It makes no worktree, and does nothing where the config names no such command (record 0009, §3.3, §14).
+- `lane.teardown` in `slipway.config.json`, a command that removes what belongs to one lane, such as its database. `slipway worktree remove D<n>` runs it in the worktree once nothing refuses the removal and before the folder goes; when it fails, nothing is removed and the same command goes on later. A config that sets either key needs this version: 0.9 refuses them as unknown (record 0009, §3.3, §14).
+- `/slipway:build` and `/slipway:ship` run `slipway worktree start` once they are in the lane's checkout and before any agent; when `lane.start` fails they report the command and its exit code, and stop. A ship resumed after its merge does not run it. `slipway auto` runs it, by the default branch's config, once that branch is merged into the lane and again before each gate, and stops the lane when it fails, commits or changes a file git shows. A `lane.teardown` that fails after a merge leaves the worktree and the branch, and the run's summary says so (record 0009, §4.2, §4.4, §4.5).
+- The site's configuration page shows lanes that share a running database server, each with a database of its own.
+
+### Changed
+
+- `slipway worktree remove D<n>` looks for everything that refuses the removal before it removes anything. It now also refuses a lane with a commit, here or on origin, that did not merge, where a pushed branch went whether it had merged or not; for a squash it asks the forge which commit it merged. And it refuses a worktree on another branch or on none, and a lane whose copy on origin cannot be read. With a `lane.teardown` the lane's plan on the default branch also has to say `shipped` (§14).
+- The pull request that `slipway forge pr-open` opens no longer states the lane's CI value, which can now change after it; the plan it names has it (§4.6).
+
+### Fixed
+
+- `slipway auto` reads a plan's `- CI:` line as `docs-check` does, by its first word: `- CI: at-ship (a note)` ran with `ci.default`. A lane whose line is missing or has another word is now stopped with that reason, not run with the default (record 0009, §4.6).
+- `slipway worktree remove D<n>` finishes for a worktree whose folder was deleted by hand, which git still listed and so kept the branch (§14).
+
 ## 0.9.1 — 2026-12-28
 
 ### Changed
