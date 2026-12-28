@@ -29,6 +29,8 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 
 One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
 
+To see where a deliverable's time went, run `slipway report D<n> --times`: how often each command ran for each step and how long it took, beside the time the step took to build. It reads a log that `slipway run` keeps in the repository's git directory, on your machine only, so it has the runs made there, and still has them after the worktree is gone.
+
 ## Working through a queue
 
 Scope several deliverables in one sitting, `/slipway:scope D9 D10 D11`, and Slipway can deliver them one after another while you do something else. You hear of one only when it needs you.

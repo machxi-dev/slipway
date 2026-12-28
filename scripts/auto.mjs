@@ -9,15 +9,17 @@ import { setImmediate as turn, setTimeout as sleep } from 'node:timers/promises'
 import { digestFiles, laneBranch, laneWorktree } from './config.mjs';
 import { digest } from './digest.mjs';
 import { forge, hasMergeQueue, mergeProblem, mergedAs, openPullRequest, publishRelease, stopAutoMerge } from './forge.mjs';
-import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile } from './git.mjs';
+import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile, unwatchedFiles } from './git.mjs';
 import { generateLedger, laneStops, openLanes, setStatus } from './lane.mjs';
 import { notify } from './notify.mjs';
 import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
 import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, shipSessionOf, spent, tamperedLanes } from './queue.mjs';
 import { notes, releasePart, shipProblems, tag, takenTags, versionFiles } from './release.mjs';
 import { runCommand } from './run.mjs';
+import { literal, masked } from './secrets.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles, notNamed, stopPathOf } from './stops.mjs';
+import { duration } from './times.mjs';
 import { commitCheckout, makeWorktree, removeWorktree } from './worktree.mjs';
 
 /** How often a red gate or CI run is fixed forward before it stops the lane. */
@@ -66,8 +68,6 @@ function dirtyFiles(cwd) {
   if (!r.ok) throw new Error(`git status: ${r.err}`);
   return r.raw.split('\0').filter(Boolean).map((l) => l.slice(3));
 }
-/** The files git was told not to look at, so that no status shows how they differ from the commit. */
-const unwatchedFiles = (cwd) => git(cwd, ['ls-files', '-v']).split('\n').filter((l) => /^[Sa-z] /.test(l)).map((l) => l.slice(2));
 const merging = (cwd) => commitOf(cwd, 'MERGE_HEAD') !== null;
 
 /** What tells the changes that are not committed from any others: a hash of the files and what they hold. Null for none. */
@@ -116,23 +116,7 @@ function endOfFile(file, length) {
   }
 }
 
-const duration = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`);
 const dollars = (x) => `$${x.toFixed(2)}`;
-
-const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|AUTH(?!OR(?!IZ))|API_?KEY|(^|_)KEY(_|$)|(^|_)PAT$|WEBHOOK|DSN|CONNECTION_?STRING/i;
-
-/** Without the value of any environment variable whose name says it is a secret, nor a password in an address. */
-function masked(text, env) {
-  const secrets = Object.entries(env)
-    .filter(([name, value]) => SECRET_NAME.test(name) && value)
-    .flatMap(([, value]) => [value, ...value.split(/\r?\n/)])
-    .map((value) => value.trim())
-    .filter((value) => value.length >= 6)
-    .sort((a, b) => b.length - a.length);
-  const known = secrets.length ? text.replace(new RegExp(secrets.map(literal).join('|'), 'g'), '***') : text;
-  return known.replace(/(:\/\/)[^\s/@]*:[^\s/@]*@/g, '$1***@');
-}
 
 /** Without this machine's paths: the folders of `places`, each [folder, name], by name, and any other as `<path>`. */
 function withoutPaths(text, places) {

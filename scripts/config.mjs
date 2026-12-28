@@ -9,7 +9,8 @@ const CI_VALUES = ['on', 'at-ship', 'off'];
 const CI_MAIN_VALUES = ['on', 'off'];
 const MERGES = ['merge-commit', 'squash'];
 const REQUIRED_COMMANDS = ['check', 'step-check', 'gate'];
-const NAME = /^[a-z][a-z0-9-]*$/;
+/** What a command's name, or an area's slug, looks like. */
+export const NAME = /^[a-z][a-z0-9-]*$/;
 
 export class ConfigError extends Error {
   constructor(file, problems) {
@@ -64,6 +65,9 @@ function refusedAllow(command) {
   return null;
 }
 
+/** Whether an entry can match no path as git writes one. `[` is a literal in real paths. */
+const refusedGlob = (glob) => glob !== glob.trim() || /^!|^[A-Za-z]:|[\\{}]/.test(glob) || glob.split('/').some((s) => ['', '.', '..'].includes(s));
+
 /** Validate a parsed config and return it with every default filled in. Throws ConfigError. */
 export function normalize(raw, file = CONFIG_FILE) {
   const problems = [];
@@ -88,6 +92,14 @@ export function normalize(raw, file = CONFIG_FILE) {
     else if (nonEmpty && v.length === 0) bad(where, 'must not be empty');
     return v;
   };
+  // An entry that matches no file would never do what it was written for.
+  const globs = (v, where, example) => {
+    const list = strings(v, where, []);
+    for (const glob of Array.isArray(list) ? list : []) {
+      if (isString(glob) && refusedGlob(glob)) bad(where, `"${glob}" is not a glob relative to the repository, such as "${example}", with **, * and ? as its only wildcards`);
+    }
+    return list;
+  };
   const section = (v, where) => {
     if (v === undefined) return {};
     if (!isObject(v)) {
@@ -98,7 +110,7 @@ export function normalize(raw, file = CONFIG_FILE) {
   };
 
   if (!isObject(raw)) throw new ConfigError(file, ['the file must hold one JSON object']);
-  known(raw, '', ['$schema', 'version', 'defaultBranch', 'forge', 'tagPrefix', 'docs', 'lane', 'commands', 'locks', 'ci', 'release', 'merge', 'auto', 'areas']);
+  known(raw, '', ['$schema', 'version', 'defaultBranch', 'forge', 'tagPrefix', 'docs', 'lane', 'commands', 'locks', 'proof', 'ci', 'release', 'merge', 'auto', 'areas']);
 
   if (raw.version !== 1) bad('version', 'must be 1');
   const defaultBranch = str(raw.defaultBranch, 'defaultBranch', 'main');
@@ -155,6 +167,10 @@ export function normalize(raw, file = CONFIG_FILE) {
     }
   }
 
+  const proofIn = section(raw.proof, 'proof');
+  known(proofIn, 'proof', ['documents']);
+  const proof = { documents: globs(proofIn.documents, 'proof.documents', 'docs/**') };
+
   const ciIn = section(raw.ci, 'ci');
   known(ciIn, 'ci', ['default', 'workflow', 'main']);
   const ci = {
@@ -192,7 +208,7 @@ export function normalize(raw, file = CONFIG_FILE) {
   const autoIn = section(raw.auto, 'auto');
   known(autoIn, 'auto', ['stopPaths', 'allow', 'notify']);
   const auto = {
-    stopPaths: strings(autoIn.stopPaths, 'auto.stopPaths', []),
+    stopPaths: globs(autoIn.stopPaths, 'auto.stopPaths', 'db/**'),
     allow: strings(autoIn.allow, 'auto.allow', []),
     notify: str(autoIn.notify, 'auto.notify', null, { nullable: true }),
   };
@@ -200,14 +216,6 @@ export function normalize(raw, file = CONFIG_FILE) {
     for (const command of auto.allow) {
       const why = isString(command) ? refusedAllow(command) : null;
       if (why) bad('auto.allow', `"${command}" ${why}`);
-    }
-  }
-  if (Array.isArray(auto.stopPaths)) {
-    for (const glob of auto.stopPaths) {
-      // Such a glob matches no file, so the stop it was written for would never hold. `[` is a literal in real paths.
-      if (isString(glob) && (glob !== glob.trim() || /^!|^[A-Za-z]:|[\\{}]/.test(glob) || glob.split('/').some((s) => ['', '.', '..'].includes(s)))) {
-        bad('auto.stopPaths', `"${glob}" is not a glob relative to the repository, such as "db/**", with **, * and ? as its only wildcards`);
-      }
     }
   }
 
@@ -238,6 +246,7 @@ export function normalize(raw, file = CONFIG_FILE) {
     lane,
     commands,
     locks,
+    proof,
     ci,
     release,
     merge,

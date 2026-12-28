@@ -25,17 +25,6 @@ What slipway auto has not yet met in a real session, and the notices that read w
 
 Needs: D10.
 
-### D12 — Stop repeating checks, and record what each command takes
-
-A step check that already passed on the same files is not run again, every command's duration is logged, and Slipway's own test suite takes less time.
-
-- A step check given extra arguments must not record the whole tree as green: today `slipway run step-check one.test` does.
-- A green `check` counts for `step-check` when both are the same command.
-- An interrupted ship finds the green gate of its commit, as `slipway auto` already does.
-- The `auto*` test files hold most of the suite's time; Node runs the files side by side, and the tests in one file one by one.
-
-Needs: nothing. Records: none expected.
-
 ### D13 — Test each step for what it changes, and pass findings on
 
 Builders run only the tests their step reaches, the full suite waits for the gate, and a finding that keeps coming back reaches later builders.
