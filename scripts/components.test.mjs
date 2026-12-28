@@ -372,6 +372,34 @@ test('the builder quotes the run that proved the tree where the step check ran n
   assert.match(read('agents/step-builder.md'), /Step check: <its last lines, verbatim; if nothing ran, its line and the last lines of the run it names>/);
 });
 
+/** The part of the step builder's body from `lead` to the next numbered step or blank line, whitespace folded. */
+const builderPart = (lead) => {
+  const text = read('agents/step-builder.md');
+  const at = text.indexOf(`\n${lead}`);
+  assert.ok(at >= 0, `agents/step-builder.md has no part that starts with ${lead}`);
+  return text.slice(at + 1).split(/\n(?=\d+\. |\n)/)[0].replace(/\s+/g, ' ');
+};
+
+test('the builder runs the step check and the tests its done-when names, and names the code any other test covers', () => {
+  const prove = builderPart('6. **Prove.**');
+  assert.match(prove, /End on `slipway run step-check` green, and on the tests the step's `Done when:` names\./);
+  assert.match(prove, /Run another test only when you can name the changed code it covers, and say so under `Step check:`\./);
+});
+
+test('after findings the builder reruns only the tests the fixes reach', () => {
+  assert.match(builderPart('**Findings.**'), /re-run `slipway run step-check` until green, and of the other tests only those the fixes reach\./);
+});
+
+test('the builder reads a CI run that was still going once more before it commits', () => {
+  const close = builderPart('7. **Close.**');
+  assert.match(close, /^7\. \*\*Close\.\*\* If step 2's run was still going, read it once more, without waiting; red: fix forward first\. .*`git commit -F <file> <paths>`/);
+  assert.match(builderPart('2. **CI**'), /Red: fix forward first, in a commit of its own, step check green, pushed\./);
+});
+
+test("scope keeps a command the gate runs whole out of a step's done-when", () => {
+  assert.match(skillStep('scope', 6), /`- Done when:` [^`]*naming the step's own test files, never a command the gate already runs whole, such as the full browser suite;/);
+});
+
 test("build's comment line counts the security reviewer's findings", () => {
   const comment = skillStep('build', 6);
   assert.match(comment, /`D<n>\.<k> reviewed: clean` or `D<n>\.<k> reviewed: <m> findings, fixed in <hash>`, ending in `; security: <m>` when `slipway:security-reviewer` ran, `<m>` its own confirmed findings, 0 when none/);
