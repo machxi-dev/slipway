@@ -14,12 +14,12 @@ const CEILINGS = {
   // D9.3: it takes several deliverables, asks each lane's autonomy and needs, and runs the stop check; in D14.1: ci.ask.
   'skills/scope/SKILL.md': 10240,
   // Raised in D8.1: it enters the lane worktree, and goes on from its agents' notices; in D10.1: --fix, owed reviews
-  // with every step built, and the security reviewer's count; in D14.1: --ci.
-  'skills/build/SKILL.md': 8704,
+  // with every step built, and the security reviewer's count; in D14.1: --ci; in D14.3: it starts the lane's environment.
+  'skills/build/SKILL.md': 9216,
   // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare; in D12.3:
   // the green gate a commit already has, and the lane's times; in D13.2: the rule for a finding that came back; in
-  // D14.1: --ci.
-  'skills/ship/SKILL.md': 9728,
+  // D14.1: --ci; in D14.3: it starts the lane's environment.
+  'skills/ship/SKILL.md': 10240,
   'skills/auto/SKILL.md': 3584, // new in D10.5
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
@@ -488,6 +488,26 @@ test('build and ship take --ci and commit the plan first', () => {
 
 test('ship --prepare refuses --ci', () => {
   assert.match(skillParagraph('ship', '**`--prepare`**'), /^\*\*`--prepare`\*\*, for a lane run alone: with `--ci`, refuse and change nothing\. Otherwise do steps 1, 2 and 4/);
+});
+
+test("build and ship start the lane's environment before any agent", () => {
+  for (const skill of ['build', 'ship']) {
+    // The last thing of step 1, so in the lane's checkout, after --ci has written, and before the first agent of any step.
+    const lane = skillStep(skill, 1);
+    const start = lane.indexOf('Then its environment, before any agent');
+    assert.ok(start > lane.indexOf('`EnterWorktree`') && start > lane.indexOf('stop unless the status is `in progress`'), `${skill} step 1 ends with it`);
+    assert.match(lane.slice(start), /`slipway worktree start D<n>` runs the config's `lane\.start`, or says there is none\./, skill);
+    assert.doesNotMatch(lane, /slipway:(step-builder|gate-runner|\w+-reviewer)/, `${skill} step 1 starts no agent`);
+    assert.equal([...read(`skills/${skill}/SKILL.md`).matchAll(/slipway worktree start/g)].length, 1, `${skill} says it once`);
+  }
+  // A ship that was cut off after its ship commit goes on at the gate, which needs the environment as much.
+  assert.match(skillStep('ship', 1), /resume at step 5\. .*before any agent, also on the way to step 5: `slipway worktree start D<n>`/);
+});
+
+test('a lane.start that fails stops the build and the ship', () => {
+  for (const skill of ['build', 'ship']) {
+    assert.match(skillStep(skill, 1), /Any exit code but 0: stop, and report the command and its code; what is wrong is the operator's to settle\. $/, skill);
+  }
 });
 
 test('scope does not ask for CI where ci.ask is false', () => {

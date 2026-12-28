@@ -20,7 +20,7 @@ import { literal, masked } from './secrets.mjs';
 import { claudeProblem, readOnlyList, runSession, sessionList } from './session.mjs';
 import { contractChanges, decisionChanges, namedFiles, notNamed, stopPathOf } from './stops.mjs';
 import { duration } from './times.mjs';
-import { commitCheckout, makeWorktree, removeWorktree } from './worktree.mjs';
+import { commitCheckout, makeWorktree, removeWorktree, startLane } from './worktree.mjs';
 
 /** How often a red gate or CI run is fixed forward before it stops the lane. */
 const MAX_FIXES = 2;
@@ -253,7 +253,24 @@ async function stage(w, name, work) {
   return result;
 }
 
-/** The lane's worktree, made or taken up, on origin's commit, and rid of what a run that was cut off left half done. */
+/**
+ * Run lane.start in the lane's worktree (record 0009), by the config the runner obeys and never the lane's. It may leave
+ * nothing git shows: that would be in what the gate proves, and be taken for a session's work or the operator's.
+ */
+async function startEnvironment(w) {
+  const { run, n, config, dir } = w;
+  if (!config.lane.start) return;
+  const before = printOf(dir);
+  const code = startLane(dir, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, obey: true });
+  await alive(run);
+  if (code) throw new Stop(`lane.start ended with exit code ${code} in ${dir}`);
+  if (printOf(dir) !== before) throw new Stop(`lane.start changes files in ${dir} that git shows: ${dirtyFiles(dir).slice(0, 5).join(', ') || 'one is no longer changed'}`, { decide: 'where it writes instead, as in a file git ignores. Take out what it left.' });
+}
+
+/**
+ * The lane's worktree, made or taken up, on origin's commit, rid of what a run that was cut off left half done, and its
+ * environment started.
+ */
 async function takeUp(w) {
   const { run, n, config, dir } = w;
   const own = ownEvents(run.root, n);
@@ -287,6 +304,7 @@ async function takeUp(w) {
   await settle(w, base, { kind: unchecked?.kind });
   if (unchecked) log(w, { event: 'checked', left: printOf(dir) });
   readMain(w);
+  await startEnvironment(w);
 }
 
 /**
@@ -589,11 +607,12 @@ const greenGate = (w, head, alone) => ownEvents(w.run.root, w.n).findLast((e) =>
 /**
  * The gate on the lane's head, its output in a file. Null when it is green, else { what, said, where, output }. It runs
  * in the lane's worktree or, `alone`, in a checkout of that commit made for it, where no green gate from the worktree
- * counts.
+ * counts. The lane's environment is started first, from its worktree in either case.
  */
 async function redGate(w, head, alone) {
   const { run, n, config, branch } = w;
   if (greenGate(w, head, alone)) return null;
+  await startEnvironment(w);
   const file = path.join(commonDir(run.root), 'slipway', `gate-D${n}.log`);
   mkdirSync(path.dirname(file), { recursive: true });
   const place = alone ? commitCheckout(run.root, config, n, head, { pluginRoot: run.pluginRoot, branch, log: w.out }) : { path: w.dir, drop() {} };
