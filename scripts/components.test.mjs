@@ -393,7 +393,9 @@ test('after findings the builder reruns only the tests the fixes reach', () => {
 test('the builder reads a CI run that was still going once more before it commits', () => {
   const close = builderPart('7. **Close.**');
   assert.match(close, /^7\. \*\*Close\.\*\* If step 2's run was still going, read it once more, without waiting; red: fix forward first\. .*`git commit -F <file> <paths>`/);
-  assert.match(builderPart('2. **CI**'), /Red: fix forward first, in a commit of its own, step check green, pushed\./);
+  // The fix's subject names the step, so the range of a review owed after an interruption holds it.
+  assert.match(builderPart('2. **CI**'), /Red: fix forward first, in its own commit, `fix\(<scope>\): D<n>\.<k> CI — <what>`, step check green, pushed\./);
+  assert.match(skillStep('build', 2), /on the range from the commit before its first `D<n>\.<k>` commit to its last/);
 });
 
 test("scope keeps a command the gate runs whole out of a step's done-when", () => {

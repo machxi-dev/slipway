@@ -7,7 +7,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 ### Changed
 
 - A step's builder runs the step check and the tests the step's `Done when:` names. It runs another test only when it can name the changed code that test covers, and says so under `Step check:`; after findings, of those other tests, only the ones the fixes reach. `/slipway:scope` keeps a command the gate runs whole, such as the full browser suite, out of a step's done-when (§4.4).
-- With `CI: on`, a builder that started while the last CI run was still going reads that run once more before it commits, without waiting, and fixes a red one forward first (§4.4).
+- With `CI: on`, a builder that started while the last CI run was still going reads that run once more before it commits, without waiting, and fixes a red one forward first. The subject of a CI fix names the step, `fix(<scope>): D<n>.<k> CI — <what>`, so a review still owed after an interruption covers it (§4.4).
 
 ## 0.9.0 — 2026-12-28
 
