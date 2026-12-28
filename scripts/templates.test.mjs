@@ -57,6 +57,7 @@ test('a plan header carries Status, Records, CI, Autonomy and Needs; done-whens 
   assert.deepEqual(headings(p), ['Constraints', 'Done when', 'Steps', 'Asked at scope']);
   assert.match(p, /^- Done when: /m);
   assert.match(p, /^- \[ \] /m);
+  assert.match(p, /^## Steps\n\n<!-- .*A step's done-when names its own test files, never a command the gate already runs whole, such as the full browser suite\. -->$/m);
 });
 
 test('the ledger states the four window rules and the open-lanes sentence (§4.2, §4.7)', () => {

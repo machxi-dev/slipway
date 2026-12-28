@@ -21,7 +21,7 @@
 
 ## Steps
 
-<!-- Each step is one commit that one builder holds whole and one reviewer reads as one diff. Every step builds; none is a close-out. -->
+<!-- Each step is one commit that one builder holds whole and one reviewer reads as one diff. Every step builds; none is a close-out. A step's done-when names its own test files, never a command the gate already runs whole, such as the full browser suite. -->
 
 ### 1. {{first step}}
 

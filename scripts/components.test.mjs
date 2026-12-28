@@ -17,8 +17,8 @@ const CEILINGS = {
   // with every step built, and the security reviewer's count.
   'skills/build/SKILL.md': 8192,
   // Raised in D8.1: it enters the lane worktree and leaves it; in D8.3: the second tag; in D10.1: --prepare; in D12.3:
-  // the green gate a commit already has, and the lane's times.
-  'skills/ship/SKILL.md': 8704,
+  // the green gate a commit already has, and the lane's times; in D13.2: the rule for a finding that came back.
+  'skills/ship/SKILL.md': 9216,
   'skills/auto/SKILL.md': 3584, // new in D10.5
   'skills/adr/SKILL.md': 2048, // lowered in D8.1: how a record is written is its own file
   'skills/adr/writing-a-record.md': 3072,
@@ -372,6 +372,36 @@ test('the builder quotes the run that proved the tree where the step check ran n
   assert.match(read('agents/step-builder.md'), /Step check: <its last lines, verbatim; if nothing ran, its line and the last lines of the run it names>/);
 });
 
+/** The part of the step builder's body from `lead` to the next numbered step or blank line, whitespace folded. */
+const builderPart = (lead) => {
+  const text = read('agents/step-builder.md');
+  const at = text.indexOf(`\n${lead}`);
+  assert.ok(at >= 0, `agents/step-builder.md has no part that starts with ${lead}`);
+  return text.slice(at + 1).split(/\n(?=\d+\. |\n)/)[0].replace(/\s+/g, ' ');
+};
+
+test('the builder runs the step check and the tests its done-when names, and names the code any other test covers', () => {
+  const prove = builderPart('6. **Prove.**');
+  assert.match(prove, /End on `slipway run step-check` green, and on the tests the step's `Done when:` names\./);
+  assert.match(prove, /Run another test only when you can name the changed code it covers, and say so under `Step check:`\./);
+});
+
+test('after findings the builder reruns only the tests the fixes reach', () => {
+  assert.match(builderPart('**Findings.**'), /re-run `slipway run step-check` until green, and of the other tests only those the fixes reach\./);
+});
+
+test('the builder reads a CI run that was still going once more before it commits', () => {
+  const close = builderPart('7. **Close.**');
+  assert.match(close, /^7\. \*\*Close\.\*\* If step 2's run was still going, read it once more, without waiting; red: fix forward first\. .*`git commit -F <file> <paths>`/);
+  // The fix's subject names the step, so the range of a review owed after an interruption holds it.
+  assert.match(builderPart('2. **CI**'), /Red: fix forward first, in its own commit, `fix\(<scope>\): D<n>\.<k> CI — <what>`, step check green, pushed\./);
+  assert.match(skillStep('build', 2), /on the range from the commit before its first `D<n>\.<k>` commit to its last/);
+});
+
+test("scope keeps a command the gate runs whole out of a step's done-when", () => {
+  assert.match(skillStep('scope', 6), /`- Done when:` [^`]*naming the step's own test files, never a command the gate already runs whole, such as the full browser suite;/);
+});
+
 test("build's comment line counts the security reviewer's findings", () => {
   const comment = skillStep('build', 6);
   assert.match(comment, /`D<n>\.<k> reviewed: clean` or `D<n>\.<k> reviewed: <m> findings, fixed in <hash>`, ending in `; security: <m>` when `slipway:security-reviewer` ran, `<m>` its own confirmed findings, 0 when none/);
@@ -398,6 +428,49 @@ test('ship reads the gate its commit already has before it runs one', () => {
   assert.match(gate, /^5\. \*\*The gate\*\*, on that commit\. First `slipway run --last-green gate`, which runs nothing: exit 0 .* this very commit already has, .*start no other\. On exit 1 `slipway:gate-runner` runs `gate`/);
   assert.match(gate, /Never merge without a green gate on the head that merges/);
   assert.match(skillStep('ship', 6), /or the line `--last-green` printed; what `slipway report D<n> --times` prints/);
+});
+
+test('build tells each reviewer which others run and what they cover', () => {
+  const review = skillStep('build', 5);
+  assert.match(review, /Launch them \*\*together\*\*, in one message, each given .*, and, when several run, the others by name with what each covers: records, security, or correctness and tests, and its paths where there are parts; then end the turn\./);
+});
+
+test('a reviewer leaves to another what that one covers', () => {
+  const covers = {
+    'code-reviewer': 'You cover correctness and tests, and decisions with no line.',
+    'adr-reviewer': 'You cover the records.',
+    'security-reviewer': 'You cover security.',
+  };
+  for (const [agent, part] of Object.entries(covers)) {
+    const text = read(`agents/${agent}.md`);
+    assert.ok(text.includes(`\n${part} Leave a finding in the part of another reviewer your prompt names to that one, unless it breaks something the other would not look for.`), `agents/${agent}.md does not say what it covers and what it leaves`);
+    // All three look for a decision with no line, so one of them has it where they run together.
+    assert.match(text, /decision of the operator's class taken with no line/, `agents/${agent}.md`);
+    if (agent !== 'code-reviewer') assert.match(text, /A decision with no line is `code-reviewer`'s where it is named\./, `agents/${agent}.md`);
+  }
+  assert.match(read('agents/code-reviewer.md'), /A part no named reviewer covers is yours too\./, 'alone, it reads everything');
+});
+
+test('ship offers a rule for a finding earlier lanes had too', () => {
+  const stop = skillStep('ship', 3);
+  assert.match(stop, /^3\. \*\*The one stop\.\*\* In one message: every open line .* as a checklist, and a rule for each finding that came back\./, 'it is part of the one message');
+  assert.match(stop, /`git log --grep="review findings" --format=%B origin\/<default>\.\.HEAD` \(or `<default>`\) prints this lane's findings; if any, `git log -20 --grep="review findings" --format=%B origin\/<default>` \(or `<default>`\) earlier lanes'\./);
+  // Twenty findings commits can be more than one Bash result shows, and the preview would pass for all of them.
+  assert.match(stop, /Output too large to show is saved to a file: Read it all\. Compare the `Review:` parts:/);
+  assert.match(stop, /a finding of the same kind in an earlier lane, which no rule in force covers, is offered as one rule line, naming the lanes that had it, for the operator to take, change or decline/);
+  assert.match(stop, /Under `merge: squash` some may be missing: compare what is there, and say so\. Wait for every answer\./);
+  const commit = skillStep('ship', 4);
+  assert.match(commit, /A rule taken in step 3 is written first, asking nothing more, as `\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/adr\/writing-a-record\.md` says: a line in a record the plan already names, or a new record, added to the plan's `Records:`\./);
+  // Written first, so that the record is accepted and the digest made with it, while the plan is still in progress.
+  const [rule, accept, digest, shipped] = ['A rule taken in step 3', '`slipway adr accept <n>`', '`slipway digest`', '`slipway ledger ship D<n>'].map((w) => commit.indexOf(w));
+  assert.ok(rule < accept && accept < digest && digest < shipped, 'the rule, then its record accepted, the digest, and the plan shipped');
+  assert.match(commit, /body naming the decisions marked, the rules taken and the records accepted/);
+});
+
+test('ship --prepare offers no rule', () => {
+  const prepare = skillParagraph('ship', '**`--prepare`**');
+  assert.match(prepare, /do steps 1, 2 and 4, then stop/, 'step 3, which offers one, is left out');
+  assert.match(prepare, /Nobody is there: offer no rule, ask nothing/);
 });
 
 /** Where a text sends Claude to one of the plugin's own skills, none of which it can load (disable-model-invocation). */

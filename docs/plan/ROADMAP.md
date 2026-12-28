@@ -25,14 +25,6 @@ What slipway auto has not yet met in a real session, and the notices that read w
 
 Needs: D10.
 
-### D13 — Test each step for what it changes, and pass findings on
-
-Builders run only the tests their step reaches, the full suite waits for the gate, and a finding that keeps coming back reaches later builders.
-
-- Reviewers launched together are told what the others cover, and the builder reads a CI run that was still going once more before it commits.
-
-Needs: D12, whose changes to the ship skill it builds on. Records: none expected.
-
 ### D14 — CI by flag, and a lane environment that is started and removed
 
 CI is set per project or by a flag per deliverable, and a repository can name commands that start and remove a lane's environment.
