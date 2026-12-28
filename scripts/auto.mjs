@@ -30,7 +30,7 @@ const OUTPUT_TAIL = 12_000;
 const WORDS = 4000;
 const MOST_SAID = 10;
 
-/** Ends the lane, not the run. `more` has { words, red, decide, security, limits, fit, ship }, the fields of the log's `stop` event. */
+/** Ends the lane, not the run. `more` has { words, red, decide, security, limits, fit, ship, left }, the fields of the log's `stop` event. */
 class Stop extends Error {
   constructor(reason, more = {}) {
     super(reason);
@@ -254,23 +254,30 @@ async function stage(w, name, work) {
 }
 
 /**
- * Run lane.start in the lane's worktree (record 0009), by the config the runner obeys and never the lane's. It may leave
+ * Run lane.start in the lane's worktree (record 0009), by the config the runner obeys and never the lane's. So it runs
+ * only where the default branch is merged in, which brought the scripts that config names. It may commit nothing and leave
  * nothing git shows: that would be in what the gate proves, and be taken for a session's work or the operator's.
  */
 async function startEnvironment(w) {
   const { run, n, config, dir } = w;
   if (!config.lane.start) return;
-  const before = printOf(dir);
+  const [head, left, had] = [headOf(w), printOf(dir), dirtyFiles(dir)];
   const code = startLane(dir, config, `D${n}`, { pluginRoot: run.pluginRoot, log: w.out, obey: true });
   await alive(run);
-  if (code) throw new Stop(`lane.start ended with exit code ${code} in ${dir}`);
-  if (printOf(dir) !== before) throw new Stop(`lane.start changes files in ${dir} that git shows: ${dirtyFiles(dir).slice(0, 5).join(', ') || 'one is no longer changed'}`, { decide: 'where it writes instead, as in a file git ignores. Take out what it left.' });
+  const now = dirtyFiles(dir);
+  const added = now.filter((f) => !had.includes(f));
+  const why = [
+    ...(code ? [`ended with exit code ${code}`] : []),
+    ...(headOf(w) === head ? [] : [`moved the worktree from ${short(head)} to ${short(headOf(w))}`]),
+    ...(printOf(dir) === left ? [] : [`changed files git shows: ${(added.length ? added : now).slice(0, 5).join(', ') || had.slice(0, 5).join(', ')}`]),
+  ];
+  if (!why.length) return;
+  // `left` as it was before: what the command left is no session's, so it stops the lane until it is taken out.
+  const decide = why.length > 1 || !code ? 'where it writes instead, as in a file git ignores. Take out what it left.' : undefined;
+  throw new Stop(`lane.start in ${dir} ${why.join(', and ')}`, { left, decide });
 }
 
-/**
- * The lane's worktree, made or taken up, on origin's commit, rid of what a run that was cut off left half done, and its
- * environment started.
- */
+/** The lane's worktree, made or taken up, on origin's commit, and rid of what a run that was cut off left half done. */
 async function takeUp(w) {
   const { run, n, config, dir } = w;
   const own = ownEvents(run.root, n);
@@ -304,7 +311,6 @@ async function takeUp(w) {
   await settle(w, base, { kind: unchecked?.kind });
   if (unchecked) log(w, { event: 'checked', left: printOf(dir) });
   readMain(w);
-  await startEnvironment(w);
 }
 
 /**
@@ -613,6 +619,8 @@ async function redGate(w, head, alone) {
   const { run, n, config, branch } = w;
   if (greenGate(w, head, alone)) return null;
   await startEnvironment(w);
+  // The command may have had git look away from a file, which no print of the worktree shows.
+  if (!alone) onlyTheHead(w);
   const file = path.join(commonDir(run.root), 'slipway', `gate-D${n}.log`);
   mkdirSync(path.dirname(file), { recursive: true });
   const place = alone ? commitCheckout(run.root, config, n, head, { pluginRoot: run.pluginRoot, branch, log: w.out }) : { path: w.dir, drop() {} };
@@ -725,6 +733,9 @@ async function prove(w) {
 async function buildLane(w) {
   await open(w);
   const merged = await mergeDefault(w);
+  // A merge that has to wait for what a session left has this wait too, up to the gate: until then the scripts that
+  // lane.start calls may not be there. The sessions before it start what the worktree's own config names (record 0009).
+  if (merged) await startEnvironment(w);
   await checkFit(w);
   await buildSteps(w);
   if (!merged) {

@@ -500,8 +500,9 @@ test("build and ship start the lane's environment before any agent", () => {
     assert.doesNotMatch(lane, /slipway:(step-builder|gate-runner|\w+-reviewer)/, `${skill} step 1 starts no agent`);
     assert.equal([...read(`skills/${skill}/SKILL.md`).matchAll(/slipway worktree start/g)].length, 1, `${skill} says it once`);
   }
-  // A ship that was cut off after its ship commit goes on at the gate, which needs the environment as much.
-  assert.match(skillStep('ship', 1), /resume at step 5\. .*before any agent, also on the way to step 5: `slipway worktree start D<n>`/);
+  // A ship that was cut off after its ship commit goes on at the gate, which needs the environment as much; one cut off
+  // after its merge has only the clean-up left, whose teardown may have run.
+  assert.match(skillStep('ship', 1), /resume at step 5\. .*before any agent, also on the way to step 5, but not once the lane has merged \(`slipway forge pr` prints `merged`; under `forge: none`, `<default>` has the ship commit\), when its data may be gone: `slipway worktree start D<n>`/);
 });
 
 test('a lane.start that fails stops the build and the ship', () => {
