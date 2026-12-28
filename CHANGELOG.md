@@ -14,7 +14,7 @@ All notable changes to Slipway are recorded here. Versions follow [semver](https
 
 ### Changed
 
-- `slipway worktree remove D<n>` looks for everything that refuses the removal before it removes anything. It now also refuses a lane whose commits, here or on origin, are not on the default branch, where a pushed branch went whether it had merged or not. Under `merge: squash` the lane's plan on the default branch has to say `shipped` (§14).
+- `slipway worktree remove D<n>` looks for everything that refuses the removal before it removes anything. It now also refuses a lane with a commit, here or on origin, that did not merge, where a pushed branch went whether it had merged or not; for a squash it asks the forge which commit it merged. And it refuses a worktree on another branch or on none, and a lane whose copy on origin cannot be read. With a `lane.teardown` the lane's plan on the default branch also has to say `shipped` (§14).
 - The pull request that `slipway forge pr-open` opens no longer states the lane's CI value, which can now change after it; the plan it names has it (§4.6).
 
 ### Fixed

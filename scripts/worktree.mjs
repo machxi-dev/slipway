@@ -2,12 +2,12 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { laneWorktree, loadConfig } from './config.mjs';
+import { laneFromBranch, laneWorktree, loadConfig } from './config.mjs';
 import { currentBranch, listFiles, mainRoot, remoteBranches, showFile } from './git.mjs';
 import { branchOf, findLane, parseLaneArg } from './lane.mjs';
 import { SHIPPED_HEADER, readRows } from './ledger.mjs';
 import { listPlans, parsePlan, planName, statusWord } from './plan.mjs';
-import { localComments } from './forge.mjs';
+import { localComments, mergedAs } from './forge.mjs';
 import { slipwayEnv } from './run.mjs';
 
 const usage = (message) => Object.assign(new Error(message), { code: 'EUSAGE' });
@@ -143,11 +143,18 @@ function laneCommand(key, dir, config, { pluginRoot, log, branch }) {
 }
 
 /**
- * `slipway worktree start [D<n>]` (record 0009): run lane.start, as this checkout's own config names it, in the lane's
- * checkout: the one this is run from where it has the lane's branch, else the lane's worktree, which is not made here.
- * Returns the command's exit code, or null where there is no lane.start.
+ * The config that names lane.start and lane.teardown for the lane's checkout `dir`: the checkout's own, whose scripts
+ * they call; with `obey`, the caller's `config`, as for `slipway auto`, which obeys the default branch's config and
+ * never the lane's (record 0007).
  */
-export function startLane(root, config, arg, { pluginRoot, log = () => {} } = {}) {
+const laneConfig = (dir, config, obey) => (obey ? config : loadConfig(dir));
+
+/**
+ * `slipway worktree start [D<n>]` (record 0009): run lane.start in the lane's checkout: the one this is run from where
+ * it has the lane's branch, else the lane's worktree, which is not made here. `obey` is laneConfig's. Returns the
+ * command's exit code, or null where there is no lane.start.
+ */
+export function startLane(root, config, arg, { pluginRoot, log = () => {}, obey = false } = {}) {
   const lane = findLane(root, config, arg);
   const main = mainRoot(root);
   let dir = root;
@@ -159,7 +166,7 @@ export function startLane(root, config, arg, { pluginRoot, log = () => {} } = {}
     const on = currentBranch(dir);
     if (on !== branch) throw usage(`${dir} is a worktree on ${on ?? 'no branch'}, not ${branch}; nothing was started`);
   }
-  const own = loadConfig(dir);
+  const own = laneConfig(dir, config, obey);
   if (!own.lane.start) {
     log('nothing to start: slipway.config.json names no lane.start');
     return null;
@@ -355,51 +362,79 @@ function shippedOnDefault(main, config, n) {
 }
 
 /**
- * Throw, naming it, for anything that refuses the removal of the lane's worktree `dir` and its branch: found before
- * lane.teardown runs, since what that deletes does not come back (record 0009). `head` is removeWorktree's.
+ * Why the commit `at` of the lane's branch, called `name`, is not known to have merged, or null: it is on the default
+ * branch, or the forge says that it is the head it merged, as after a squash, whose commit is on the default branch.
+ * Under forge none a merge is never a squash, so the default branch alone says it.
  */
-function refuseRemoval(main, dir, config, lane, head) {
-  const no = (why) => new Error(`${why}; nothing was removed`);
-  const here = git(main, ['rev-parse', '-q', '--verify', `refs/heads/${lane.branch}`]).stdout.trim();
-  const there = (git(main, ['ls-remote', '--heads', 'origin', `refs/heads/${lane.branch}`]).stdout ?? '').split(/\s/)[0];
-  if (head) {
-    for (const [name, at] of [[lane.branch, here], [`origin/${lane.branch}`, there]]) {
-      if (at && at !== head) throw no(`${name} is on ${at.slice(0, 12)}, and ${head.slice(0, 12)} is what merged`);
-    }
-  } else {
-    // After a squash no commit of the lane is on the default branch: its plan there says shipped, and what is here has
-    // to be on origin's copy of the branch too, as git's own `branch -d` asks.
-    const on = (at, ref) => ok(main, ['merge-base', '--is-ancestor', at, ref]);
-    const squashed = config.merge === 'squash' && shippedOnDefault(main, config, lane.n);
-    const target = `refs/heads/${config.defaultBranch}`;
-    if (here && !on(here, target) && !(squashed && on(here, `refs/remotes/origin/${lane.branch}`))) throw no(`${lane.branch} has commits that did not merge into ${config.defaultBranch}`);
-    if (there && !on(there, target) && !squashed) throw no(`origin/${lane.branch} has commits that did not merge into ${config.defaultBranch}`);
-  }
-  const other = worktrees(main).find((w) => w.branch === lane.branch && norm(w.path) !== norm(dir));
-  if (other) throw no(`${lane.branch} is checked out in ${other.path}`);
-  const entry = registered(main, dir);
-  if (entry?.locked) throw no(`${dir} is locked; git worktree unlock lets it go`);
-  if (!entry || !existsSync(dir)) return;
-  // The rest is what `git worktree remove` itself looks at.
-  const status = git(dir, ['status', '--porcelain', '--ignore-submodules=none']);
-  if (status.status !== 0) throw no(`git status in ${dir}: ${status.stderr.trim()}`);
-  const changed = status.stdout.split('\n').filter(Boolean).map((l) => l.slice(3));
-  if (changed.length) throw no(`${dir} has changes that are not committed: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}`);
-  const staged = spawnSync('git', ['ls-files', '--stage'], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 }).stdout ?? '';
-  if (/^160000 /m.test(staged) || existsSync(path.resolve(dir, git(dir, ['rev-parse', '--git-path', 'modules']).stdout.trim()))) {
-    throw no(`${dir} has submodules, and git removes no worktree that has them`);
+function unmerged(main, config, lane, name, at) {
+  const target = config.defaultBranch;
+  const on = (commit) => ok(main, ['merge-base', '--is-ancestor', commit, `refs/heads/${target}`]);
+  if (on(at)) return null;
+  const why = `${name} has commits that did not merge into ${target}`;
+  if (config.forge === 'none') return why;
+  try {
+    const merged = mergedAs(main, config, lane.branch, at);
+    return merged && on(merged.commit) ? null : why;
+  } catch (err) {
+    return `${name} has commits that are not on ${target}, and the forge does not say that it merged them: ${err.message}`;
   }
 }
 
 /**
+ * Why the lane's worktree `dir` and its branch are not to be removed, or null: looked for before lane.teardown runs,
+ * since what that deletes does not come back (record 0009), and again after it, since work may have come meanwhile.
+ * `tearing` is the config whose lane.teardown would run, or null where none does. `head` is removeWorktree's.
+ */
+function refusal(main, dir, config, lane, { head, tearing }) {
+  const here = git(main, ['rev-parse', '-q', '--verify', `refs/heads/${lane.branch}`]).stdout.trim();
+  let there = '';
+  if (ok(main, ['remote', 'get-url', 'origin'])) {
+    const r = git(main, ['ls-remote', '--heads', 'origin', `refs/heads/${lane.branch}`]);
+    if (r.status !== 0) return `what origin has of ${lane.branch} cannot be read: git ls-remote: ${(r.stderr || r.error?.message || '').trim()}`;
+    there = r.stdout.split(/\s/)[0];
+  }
+  for (const [name, at] of [[lane.branch, here], [`origin/${lane.branch}`, there]]) {
+    if (!at) continue;
+    if (head && at !== head) return `${name} is on ${at.slice(0, 12)}, and ${head.slice(0, 12)} is what merged`;
+    const why = head ? null : unmerged(main, config, lane, name, at);
+    if (why) return why;
+  }
+  if (tearing) {
+    // A lane just made has nothing that did not merge, and a mistyped number is a lane too.
+    if (!head && !shippedOnDefault(main, config, lane.n)) return `D${lane.n} is not shipped, as its plan on ${config.defaultBranch} has it, and lane.teardown is for a shipped lane alone`;
+    // SLIPWAY_LANE is read from the branch's name, and names what the teardown deletes.
+    const named = laneFromBranch(tearing, lane.branch)?.n;
+    if (named !== undefined && named !== lane.n) return `D${lane.n} is on ${lane.branch}, which lane.branch reads as D${named}, so lane.teardown would remove what is D${named}'s`;
+  }
+  const other = worktrees(main).find((w) => w.branch === lane.branch && norm(w.path) !== norm(dir));
+  if (other) return `${lane.branch} is checked out in ${other.path}`;
+  const entry = registered(main, dir);
+  if (entry?.locked) return `${dir} is locked; git worktree unlock lets it go`;
+  if (!entry || !existsSync(dir)) return null;
+  // Commits made there on another branch, or on none, are not the lane's, and nothing above has looked at them.
+  if (entry.branch !== lane.branch) return `${dir} is a worktree on ${entry.branch ?? 'no branch'}, not ${lane.branch}`;
+  // The rest is what `git worktree remove` itself looks at.
+  const status = git(dir, ['status', '--porcelain', '--ignore-submodules=none']);
+  if (status.status !== 0) return `git status in ${dir}: ${status.stderr.trim()}`;
+  const changed = status.stdout.split('\n').filter(Boolean).map((l) => l.slice(3));
+  if (changed.length) return `${dir} has changes that are not committed: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ` and ${changed.length - 5} more` : ''}`;
+  const staged = spawnSync('git', ['ls-files', '--stage'], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 28 }).stdout ?? '';
+  if (/^160000 /m.test(staged) || existsSync(path.resolve(dir, git(dir, ['rev-parse', '--git-path', 'modules']).stdout.trim()))) {
+    return `${dir} has submodules, and git removes no worktree that has them`;
+  }
+  return null;
+}
+
+/**
  * Bring the default branch up to date, then remove a shipped lane's worktree and branch (§4.5 step 9), running
- * lane.teardown, as the worktree's own config names it, once nothing refuses the removal and before the folder goes
- * (record 0009); when it fails, nothing is removed. Refuses a worktree with changes and a lane with commits that did
- * not merge. A folder that cannot go yet is left, with the command that deletes it printed.
+ * lane.teardown once nothing refuses the removal and before the folder goes (record 0009); when it fails, nothing is
+ * removed. Refuses a worktree with changes and a lane with commits that did not merge. A folder that cannot go yet is
+ * left, with the command that deletes it printed.
  * `head` is the commit that merged, where the caller knows it: a branch that is not on it holds work that did not
  * merge, and nothing is removed; one that is goes also after a squash, which git itself reads as not merged.
+ * `obey` is laneConfig's.
  */
-export function removeWorktree(root, config, arg, { pluginRoot, log = () => {}, head } = {}) {
+export function removeWorktree(root, config, arg, { pluginRoot, log = () => {}, head, obey = false } = {}) {
   const { n } = parseLaneArg(arg);
   const main = mainRoot(root);
   const dir = laneWorktree(config, main, n);
@@ -408,15 +443,18 @@ export function removeWorktree(root, config, arg, { pluginRoot, log = () => {}, 
   if (path.resolve(root) === path.resolve(dir)) process.chdir(main);
   updateDefault(main, config, log);
   const lane = { n, branch: laneBranchOf(root, main, dir, config, arg) };
-  refuseRemoval(main, dir, config, lane, head);
   const listed = Boolean(registered(main, dir));
-  if (listed && existsSync(dir)) {
-    const own = loadConfig(dir);
-    if (own.lane.teardown) {
-      const code = laneCommand('teardown', dir, own, { pluginRoot, log, branch: lane.branch });
-      if (code !== 0) throw new Error(`lane.teardown ended with exit code ${code} in ${dir}; nothing was removed. When that is put right, run \`slipway worktree remove D${n}\` again`);
-    }
-  } else if (config.lane.teardown) {
+  const standing = listed && existsSync(dir);
+  const own = standing ? laneConfig(dir, config, obey) : null;
+  const tearing = own?.lane.teardown ? own : null;
+  const why = refusal(main, dir, config, lane, { head, tearing });
+  if (why) throw new Error(`${why}; nothing was removed`);
+  if (tearing) {
+    const code = laneCommand('teardown', dir, tearing, { pluginRoot, log, branch: lane.branch });
+    if (code !== 0) throw new Error(`lane.teardown ended with exit code ${code} in ${dir}; nothing was removed. When that is put right, run \`slipway worktree remove D${n}\` again`);
+    const since = refusal(main, dir, config, lane, { head, tearing });
+    if (since) throw new Error(`lane.teardown has run, and the worktree and the branch are kept: ${since}`);
+  } else if (!standing && config.lane.teardown) {
     log(`lane.teardown did not run: there is no worktree at ${dir}, so what it removes is left, unless it ran before`);
   }
   // git drops its entry for a folder that is gone, too: while it has one, the branch cannot go.
@@ -441,7 +479,7 @@ export function removeWorktree(root, config, arg, { pluginRoot, log = () => {}, 
     if (!existsSync(dir)) log(`removed ${dir}`);
   }
   if (ok(main, ['show-ref', '--verify', '-q', `refs/heads/${lane.branch}`])) {
-    // -D: refuseRemoval has seen that it merged, which git would read off this checkout's own branch.
+    // -D: refusal has seen that it merged, which git would read off this checkout's own branch.
     const r = git(main, ['branch', '-D', lane.branch]);
     if (r.status !== 0) throw new Error(`git branch -D ${lane.branch}: ${r.stderr.trim()}`);
     log(`deleted branch ${lane.branch}`);

@@ -49,9 +49,11 @@ A lane is a branch, a worktree and a draft pull request per deliverable.
 | `lane.copy` | `[]` | Untracked files to copy into a new worktree, such as `.env`. A file the checkout lacks is skipped and named; contents are never printed. |
 | `lane.setup` | none | A command run once when a lane's worktree is made, with `SLIPWAY_LANE` (`d45`) and `SLIPWAY_BRANCH` set: a database per lane, a compose project, or nothing. `slipway auto` runs it again, in a checkout of its own and with the same two variables, for its gate on a ship commit. |
 | `lane.start` | none | A command that makes sure what the lane needs is running, with the same variables. `slipway worktree start [D<n>]` runs it in the lane's checkout and exits with its code. It must be safe to run again, and must return. Needs Slipway 0.10.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
-| `lane.teardown` | none | A command that removes what belongs to this lane alone, with the same variables. `slipway worktree remove D<n>` runs it in the lane's worktree, after every check that would refuse the removal and before the folder goes. When it fails, nothing is removed, and the same command goes on later. Needs Slipway 0.10.0 or later, as `lane.start` does. |
+| `lane.teardown` | none | A command that removes what belongs to this lane alone, with the same variables. `slipway worktree remove D<n>` runs it in the lane's worktree, after every check that would refuse the removal and before the folder goes, and only for a lane whose plan on the default branch says `shipped`. When it fails, nothing is removed, and the same command goes on later. Needs Slipway 0.10.0 or later, as `lane.start` does. |
 
-`SLIPWAY_LANE` is set where `lane.branch` matches the branch's name. On a branch with another name, which its plan's `- Branch:` line gives, only `SLIPWAY_BRANCH` is.
+`SLIPWAY_LANE` is set where `lane.branch` matches the branch's name. On a branch with another name, which its plan's `- Branch:` line gives, only `SLIPWAY_BRANCH` is, for these commands and for `slipway run` alike. A teardown that needs `SLIPWAY_LANE` then fails, as the one below does, and one whose branch has another lane's number is not run at all, so `slipway worktree remove D<n>` does not finish. For such a lane, remove what it made by hand, then its worktree with `git worktree remove <path>`, and run `slipway worktree remove D<n>` again: with the worktree gone it runs no teardown and deletes the branch.
+
+You run both commands from the config in the lane's checkout. `slipway auto` takes them from the config on the default branch, as it does everything else.
 
 #### Lanes that share a database server
 

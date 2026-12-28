@@ -14,10 +14,10 @@ The operator asked on 2026-12-27 for CI to be set per project or by a flag per d
 
 ## Decision
 
-**The environment.** Two more commands beside `lane.setup`, each optional, run from the lane's worktree through the platform's shell with the same `SLIPWAY_*` variables:
+**The environment.** Two more commands beside `lane.setup`, each optional, run from the lane's checkout through the platform's shell with the same `SLIPWAY_*` variables. Amended 2026-12-28 (D14.2): that is the lane's worktree, or for `lane.start` also another checkout that has the lane's branch, such as a cloud session's clone. The operator's own commands read both from the config in that checkout, whose scripts they call; `slipway auto` reads both from the default branch's config, as it does every other ([0007](0007-the-slipway-auto-runner.md)).
 
 - `lane.start` makes sure that what the lane needs is running. It runs before each build and each ship, by `slipway worktree start [D<n>]`, and in `slipway auto` before a lane's sessions and its gate. It must be safe to run again, and must return, leaving what it started in the background. An exit code other than zero stops the build or ship before any agent starts.
-- `lane.teardown` removes what belongs to this lane alone. `slipway worktree remove D<n>` runs it after every check that would refuse the removal and before the folder goes, so that a process it stops no longer holds the folder. When it fails, nothing is removed, and the same command goes on later.
+- `lane.teardown` removes what belongs to this lane alone. `slipway worktree remove D<n>` runs it after every check that would refuse the removal and before the folder goes, so that a process it stops no longer holds the folder. When it fails, nothing is removed, and the same command goes on later. Amended 2026-12-28 (D14.2): a lane counts as shipped when its plan on the default branch says so, or when `slipway auto` has seen its merge; and the teardown is refused where `lane.branch` reads another lane's number from the branch's name, since `SLIPWAY_LANE` would name that lane's data.
 
 **What is shared.** Services may be shared between lanes: a container engine, a database server, a cache. Data is not: each lane has its own database or schema, named from `SLIPWAY_LANE`. The application under test runs from the lane's own worktree, never from the operator's checkout, whose code is another. It may stay up between steps; the gate starts its own. These are the repository's commands to keep, since the plugin knows nothing of databases or servers.
 
