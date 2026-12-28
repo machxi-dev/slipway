@@ -235,7 +235,7 @@ Quality control under the split:
 - `/slipway:build` does not tick a step whose commit body lacks the template's sections, and does not close one whose diff takes a decision of the operator's class without a line in the decisions file; the reviewer reports the omission as a finding.
 - The reviewer reads the step's plan section and the decisions file.
 - `docs-check` refuses a `shipped` plan while its decisions file holds an open line.
-- `/slipway:ship`'s one stop reads the decisions file, not the narrative, so the batch is short and every line in it needs an answer.
+- `/slipway:ship`'s one stop takes its decisions from the decisions file, and reads from the commits only the `Review:` parts, for a finding that came back (§4.5), so the batch is short and every line in it needs an answer.
 - An open line is a reason for a `to-merge` lane to stop before its merge, since a lane never marks its own (§4.2). `docs-check` does not refuse it while the lane is open: steps write such lines as they go.
 - The pull request's comments and the decisions file together are the lane's record.
 

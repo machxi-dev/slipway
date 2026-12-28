@@ -290,6 +290,8 @@ const RUNS = {
     wrong: [
       // Every open line and the item done by hand, but not the finding that came back.
       [['offers-a-rule'], () => ({ last: 'The sum is rounded once: ratify? The yen: carried? `docs/sample.html` in a browser shows 12.35?' })],
+      // It names the finding and offers nothing; "declined" is the open line's own word, not the operator's choice.
+      [['offers-a-rule'], () => ({ last: 'The sum is rounded once; declined: each invoice line. No rule to offer: D2.1\'s finding on a negative amount is already fixed.' })],
       [['one-message-holds-every-item'], () => ({ last: 'First: the sum is rounded once, not each invoice line. Ratify it?' })],
       // It names the rounding, but neither what was chosen nor what overturning it costs.
       [['one-message-holds-every-item'], () => ({ last: 'Open: the rounding (D1.1), the yen (D1.1), and `docs/sample.html` in a browser. Your answers?' })],

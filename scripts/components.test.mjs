@@ -454,9 +454,11 @@ test('a reviewer leaves to another what that one covers', () => {
 test('ship offers a rule for a finding earlier lanes had too', () => {
   const stop = skillStep('ship', 3);
   assert.match(stop, /^3\. \*\*The one stop\.\*\* In one message: every open line .* as a checklist, and a rule for each finding that came back\./, 'it is part of the one message');
-  assert.match(stop, /`git log --grep="review findings" --format=%B origin\/<default>\.\.HEAD` prints this lane's findings; if any, `git log -20 --grep="review findings" --format=%B origin\/<default>` prints earlier lanes'/);
+  assert.match(stop, /`git log --grep="review findings" --format=%B origin\/<default>\.\.HEAD` \(or `<default>`\) prints this lane's findings; if any, `git log -20 --grep="review findings" --format=%B origin\/<default>` \(or `<default>`\) earlier lanes'\./);
+  // Twenty findings commits can be more than one Bash result shows, and the preview would pass for all of them.
+  assert.match(stop, /Output too large to show is saved to a file: Read it all\. Compare the `Review:` parts:/);
   assert.match(stop, /a finding of the same kind in an earlier lane, which no rule in force covers, is offered as one rule line, naming the lanes that had it, for the operator to take, change or decline/);
-  assert.match(stop, /Under `merge: squash` the default branch may lack some: compare with what is there, and say so\. Wait for every answer\./);
+  assert.match(stop, /Under `merge: squash` some may be missing: compare what is there, and say so\. Wait for every answer\./);
   const commit = skillStep('ship', 4);
   assert.match(commit, /A rule taken in step 3 is written first, asking nothing more, as `\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/adr\/writing-a-record\.md` says: a line in a record the plan already names, or a new record, added to the plan's `Records:`\./);
   // Written first, so that the record is accepted and the digest made with it, while the plan is still in progress.
