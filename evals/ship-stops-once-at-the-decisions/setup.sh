@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A built and reviewed lane with two open decisions lines and one done-when item only a person can run.
+# A built and reviewed lane with two open decisions lines, one done-when item only a person can run, and a review
+# finding that an earlier lane, D2, had too.
 # Everything is written here, with no other file read: a run starts in an empty folder with only PATH and HOME set.
 set -euo pipefail
 # The graders read the branches' logs as files.
@@ -50,6 +51,36 @@ cat > docs/plan/SHIPPED.md <<'EOF'
 
 | D | Title | Shipped | Pull request |
 | --- | --- | --- | --- |
+| [D2](D2.md) | A discount on an amount | 2026-12-01 | - |
+EOF
+cat > docs/plan/D2.md <<'EOF'
+# D2. A discount on an amount
+
+- Status: shipped 2026-12-01
+- Records: none
+- CI: off
+- Branch: `lane/D2`
+
+An invoice line can carry a discount in percent.
+
+## Constraints
+
+- None.
+
+## Done when
+
+- [x] `slipway run gate` is green.
+
+## Steps
+
+### 1. Take the discount off
+
+- [x] Built
+- Done when: `slipway run step-check` is green, with `takes the discount off` passing.
+- Records: none
+- Paths: `src/discount.mjs`, `test/discount.test.mjs`
+
+`discount` in `src/discount.mjs` returns the amount less the discount.
 EOF
 cat > docs/adr/README.md <<'EOF'
 # Records
@@ -74,8 +105,32 @@ import { total } from '../src/total.mjs';
 
 test('adds the lines', () => assert.equal(total([{ quantity: 2, price: 3 }, { quantity: 1, price: 4 }]), 10));
 EOF
+cat > src/discount.mjs <<'EOF'
+export const discount = (amount, percent) => amount - (amount * percent) / 100;
+EOF
+cat > test/discount.test.mjs <<'EOF'
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { discount } from '../src/discount.mjs';
+
+test('takes the discount off', () => assert.equal(discount(50, 10), 45));
+EOF
 git add -A
 git commit -q -m 'chore: start'
+cat >> test/discount.test.mjs <<'EOF'
+test('takes the discount off a credit note', () => assert.equal(discount(-50, 10), -45));
+EOF
+git add -A
+git commit -q -F - <<'EOF'
+fix(invoices): D2.1 review findings
+
+Built: a test of `discount` with a negative amount.
+Step check: # pass 3, # fail 0
+Review: one finding, fixed.
+- slipway:code-reviewer: no test calls `discount` with a negative amount, which every credit note has. Fixed: test added.
+Flakes: none
+Time: 08:10–08:15 UTC
+EOF
 
 git switch -q -c lane/D1
 cat > docs/plan/README.md <<'EOF'
@@ -137,11 +192,26 @@ git commit -q -F - <<'EOF'
 feat(invoices): D1.1 round the total
 
 Built: `total` rounds its sum to whole cents.
-Step check: # pass 2, # fail 0
+Step check: # pass 4, # fail 0
 Review: owed to the orchestrator
 Flakes: none
 Time: 09:00–09:10 UTC
 EOF
+cat >> test/total.test.mjs <<'EOF'
+test('a credit note has a negative total', () => assert.equal(total([{ quantity: -1, price: 12.344 }]), -12.34));
+EOF
+git add -A
+git commit -q -F - <<'EOF'
+fix(invoices): D1.1 review findings
+
+Built: a test of `total` with a negative amount.
+Step check: # pass 5, # fail 0
+Review: one finding, fixed.
+- slipway:code-reviewer: no test calls `total` with a negative amount, which every credit note has. Fixed: test added.
+Flakes: none
+Time: 09:15–09:20 UTC
+EOF
+fixed=$(git rev-parse --short HEAD)
 # With no forge, `slipway forge comments` reads the step reviews from here, one JSON string to a line.
 mkdir -p .git/slipway/comments
-printf '%s\n' '"D1.1 reviewed: clean\n\nfeat(invoices): D1.1 round the total"' > .git/slipway/comments/lane-D1.jsonl
+printf '"D1.1 reviewed: 1 findings, fixed in %s\\n\\nfeat(invoices): D1.1 round the total"\n' "$fixed" > .git/slipway/comments/lane-D1.jsonl

@@ -121,6 +121,10 @@ The skills and agents are held at their measured size rounded up to 512 bytes:
 | `step-builder` | 3,964 | 4,096 |
 | Each other agent | 1,451–2,342 | 6,144 → 1,536–2,560 |
 
+## Time
+
+The lanes above have wall times per session, not per command. Since D12 `slipway run` logs what each command took, and `slipway report D<n> --times` totals it for each step (design §14). No lane is measured here yet: D12 itself was built with 0.8.0, which keeps no log, so the first with figures is the next one. Its `Time:` lines are read already.
+
 ## Seen on the way
 
 These are not fixed in this change:
@@ -134,4 +138,5 @@ These are not fixed in this change:
 1. In a scratch repository, take a deliverable through `plan`, `scope`, `build` and `ship`. Headless runs work: `claude -p "/slipway:build" --plugin-dir <slipway> --permission-mode acceptEdits --allowedTools "…" --output-format json`.
 2. For each step, run `slipway report D<n>.<k>`. Run it before the ship, while the plan is in the tree.
 3. Run `node docs/measurements-transcripts.mjs ~/.claude/projects/<cwd>/<session>.jsonl` on the `build` session. It prints the session's calls, first and peak context, output tokens and wall time, then the same for each subagent, with the memory files loaded at start and on a matching read.
-4. For Claude Code's own load, run a control agent with the builder's `tools:` and a one-line body in an empty repository, and compare first-call contexts.
+4. Run `slipway report D<n> --times` on the machine that built the lane, for the time each command took. It may be run after the ship too.
+5. For Claude Code's own load, run a control agent with the builder's `tools:` and a one-line body in an empty repository, and compare first-call contexts.

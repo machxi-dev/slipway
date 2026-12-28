@@ -1,6 +1,6 @@
 # Writing or superseding a record
 
-Read by `/slipway:adr`, by `/slipway:scope` step 5 and by the `adr-author` agent. `<records>` and `<plans>` are `docs.records` and `docs.plans` in what `slipway config` prints.
+Read by `/slipway:adr`, `/slipway:scope` step 5, `/slipway:ship` step 4 and the `adr-author` agent. `<records>` and `<plans>` are `docs.records` and `docs.plans` in what `slipway config` prints.
 
 1. **Read** the records index (`<records>/README.md`) and every record the topic touches. The process record states the method; do not restate it.
 2. **The decision is the operator's to state.** If the decision and its reasons are not explicit in the conversation or the plan, ask in one message: what forces it, what was declined and why, what it will constrain later. Never invent a decision.

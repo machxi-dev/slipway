@@ -22,12 +22,14 @@ Every command lives in the `slipway` namespace, so none of them collides with Cl
 | `/slipway:plan` | Turn a goal or a finding into rows in the ledger. |
 | `/slipway:scope` | Ask your decisions in one batch, write a deliverable's one-page plan and records on its own branch, and open it. Given several deliverables, plan them all in one sitting and leave them closed as a queue. |
 | `/slipway:build` | Build the plan's steps, each in a fresh builder agent, each reviewed once. |
-| `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. |
+| `/slipway:ship` | Close the deliverable: one stop for your decisions, the gate, the merge, the tag. A review finding that earlier deliverables had too is offered as a rule at that stop. |
 | `/slipway:auto` | Work through the queue with nobody there: show what a run would take, start it on your yes, report how it ended. |
 | `/slipway:adr` | Write, supersede or accept a decision record. |
 | `/slipway:init` | Make a repository ready for Slipway. |
 
 One session can run a deliverable from plan to ship: scope moves it into the deliverable's worktree, for which Claude Code may ask you once, and ship moves it back out. A session that has no `EnterWorktree` tool, such as `claude -p` or a cloud session, starts in the deliverable's checkout instead. `claude -p` also stops background agents ten minutes after the last turn, and build and ship run theirs in the background, so set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for a headless build.
+
+To see where a deliverable's time went, run `slipway report D<n> --times`: how often each command ran for each step and how long it took, beside the time the step took to build. It reads a log that `slipway run` keeps in the repository's git directory, on your machine only, so it has the runs made there, and still has them after the worktree is gone.
 
 ## Working through a queue
 
@@ -88,7 +90,7 @@ claude plugin validate . --strict                           # the manifests and 
 bin/slipway run evals                                       # before a release: what the skills make Claude do (paid)
 ```
 
-`slipway run evals` runs the five cases in `evals/` with `claude plugin eval`: plan commits nothing on the default branch, scope asks its decisions in one message before it writes, build's orchestrator edits nothing itself, a reviewer changes no file, and ship stops once, at the decisions. Each case is three real sessions, so every run is paid model usage; run it by hand before a release, never in CI. Start it from a terminal in the checkout with that checkout's `bin/` first on `PATH`: the cases find `slipway` only there, since Claude Code did not add the plugin's `bin/` in an eval (2.1.358), and another `slipway` on `PATH` would be the CLI they run. It needs macOS, or Linux or WSL2 with `bubblewrap` and `socat` installed, since Claude Code runs these cases only inside its sandbox. Options go after the name, such as `--case "ship-*" --runs 1` for one case once, `--max-cost-usd 10` for a ceiling, or `--trust-plugin` where no terminal can answer the trust question. The report stays in `evals/results/`, which git ignores.
+`slipway run evals` runs the five cases in `evals/` with `claude plugin eval`: plan commits nothing on the default branch, scope asks its decisions in one message before it writes, build's orchestrator edits nothing itself, a reviewer changes no file, and ship stops once, at the decisions, with a rule for a finding that came back. Each case is three real sessions, so every run is paid model usage; run it by hand before a release, never in CI. Start it from a terminal in the checkout with that checkout's `bin/` first on `PATH`: the cases find `slipway` only there, since Claude Code did not add the plugin's `bin/` in an eval (2.1.358), and another `slipway` on `PATH` would be the CLI they run. It needs macOS, or Linux or WSL2 with `bubblewrap` and `socat` installed, since Claude Code runs these cases only inside its sandbox. Options go after the name, such as `--case "ship-*" --runs 1` for one case once, `--max-cost-usd 10` for a ceiling, or `--trust-plugin` where no terminal can answer the trust question. The report stays in `evals/results/`, which git ignores.
 
 On Linux and WSL2, also move the temporary folder out of `/tmp`. Claude Code's eval sandbox refuses writes there, which reaches the case's own workspace ([anthropics/claude-code#104631](https://github.com/anthropics/claude-code/issues/104631)), so commands fail with `Read-only file system` and the scores mean nothing. Keep the checkout outside your home folder, which the sandbox cannot read:
 

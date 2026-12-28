@@ -15,13 +15,22 @@ import { CHANGELOG, bump, notes, tag } from './release.mjs';
 import { runAuto } from './auto.mjs';
 import { dryRun } from './queue.mjs';
 import { TARGET, fixedLoad, formatReport } from './report.mjs';
+import { duration, formatTimes, laneTimes, lastGreen } from './times.mjs';
 
 const USAGE = `usage: slipway <verb> [args]
 
   run <name> [args...]   run a command named in slipway.config.json, from the repository root
   run                    list the command names
   run step-check [--base <ref>]
-                         the step check, handed the paths changed since the tree last proved green here
+                         the step check, handed the paths changed since the tree last proved green here; with none
+                         changed it runs nothing and says what proved the tree, and with only proof.documents
+                         changed since that tree it runs docs-check instead. With no tree proved here, --base, or
+                         an argument for the command, the command always runs; with the last two it proves
+                         nothing for the next. So do check and gate, though a green check without arguments
+                         counts where both names have one command
+  run --last-green gate  runs nothing: print when the gate was green on the commit checked out, with nothing changed
+                         beside it, and exit 0; with no such run in this machine's log, exit 1, and so in a lane
+                         that is to-merge, or on a branch that is no lane's
   init [options]         make this repository ready (see /slipway:init)
       --check <cmd>      required for a new config: the command that proves the tree
       --step-check <cmd>, --gate <cmd>   default to --check
@@ -54,6 +63,8 @@ const USAGE = `usage: slipway <verb> [args]
   report [D<n>[.<k>]] [--step <k>] [--check]
                          a step builder's fixed load, in bytes by part (default: the lane's next step);
                          --check exits 1 when it is over the 40 KB target
+  report [D<n>] --times  how often each command ran for each step of the lane and how long it took, as this
+                         machine's log of runs has it, with the building time the steps' commits give
   digest [--check]       write the digests from the accepted records' rules (or say which are stale)
   docs-check             the ledger, plans, decisions, records, digests, specs and byte budgets
   worktree [D<n>]        make the lane's worktree on its plan's branch (here, or on a branch here or on
@@ -128,6 +139,14 @@ const verbs = {
   async run(args, { cwd, pluginRoot, out, err }) {
     const { root, config } = setup(cwd);
     const [name, ...rest] = args;
+    if (name === '--last-green') {
+      // The gate alone: another command's run may have been of less than the tree, or of nothing (record 0008).
+      if (rest.length !== 1 || rest[0] !== 'gate') throw new UsageError('usage: slipway run --last-green gate');
+      const { run, why } = lastGreen(root, config, 'gate');
+      if (run) out(`slipway run gate was green on ${run.commit}, started at ${run.at}, in ${duration(run.ms)}`);
+      else err(`slipway: no green gate to go by: ${why}`);
+      return run ? 0 : 1;
+    }
     if (!name) {
       for (const [n, c] of Object.entries(config.commands)) {
         out(`${n}${config.locks.tiers.includes(n) ? ' (locked)' : ''}: ${c}`);
@@ -225,8 +244,13 @@ const verbs = {
   },
   async report(args, { cwd, pluginRoot, out }) {
     const { root, config } = setup(cwd);
-    const { opts, rest } = options(args, { values: ['step'], flags: ['check'] });
+    const { opts, rest } = options(args, { values: ['step'], flags: ['check', 'times'] });
     const lane = findLane(root, config, rest[0]);
+    if (opts.times) {
+      if (opts.check || opts.step !== undefined || lane.k !== null) throw new UsageError('--times is of a whole lane: it goes with neither a step nor --check');
+      for (const line of formatTimes(lane.n, laneTimes(root, config, lane))) out(line);
+      return 0;
+    }
     if (!lane.plan) throw new UsageError(`D${lane.n} has no plan at ${lane.planFile}; /slipway:scope writes it`);
     const want = opts.step ?? (lane.k !== null ? String(lane.k) : 'next');
     const k = want === 'next' ? lane.plan.steps.find((s) => !s.built)?.k : Number(want);
