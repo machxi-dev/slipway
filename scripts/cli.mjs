@@ -48,7 +48,9 @@ const USAGE = `usage: slipway <verb> [args]
                          --stops prints each reason the lane must stop before its merge, and exits 1 when it
                          is to-merge and has one
   lane [D<n>] --ci on|at-ship|off
-                         write the plan's CI line, in the lane's checkout, and print the file; commits nothing.
+                         write the plan's CI line, in the lane's checkout, and print the file and whether it is
+                         still to be committed; commits nothing, and refuses a plan with another change that
+                         is not committed.
                          For the operator, and /slipway:build and /slipway:ship with --ci
   auto [D<n> ...] [--max <lanes>] [--dry-run]
                          work through the lanes on origin that are to-ready or to-merge (or those named), one
@@ -82,7 +84,7 @@ const USAGE = `usage: slipway <verb> [args]
   forge merge [--sha <sha>]
   forge run [--sha <sha>] [--wait] [--log]
                          the forge's pull request and CI run for this branch (github through gh; none locally);
-                         pr-open's body is the plan's goal, step titles and CI line, its title "D<n> — <title>";
+                         pr-open's body is the plan's goal, step titles and path, its title "D<n> — <title>";
                          comments prints the first line of each comment (under none, the ones recorded locally),
                          --mine only of those the signed-in account wrote;
                          merge --sha merges that commit of the branch and no later one;
@@ -198,8 +200,9 @@ const verbs = {
     const lane = findLane(root, config, rest[0]);
     if (opts.ci !== undefined) {
       if (lane.k !== null) throw new UsageError(`--ci is of a whole lane; name it as D${lane.n}`);
-      const { file, written } = setCi(root, config, lane, opts.ci);
+      const { file, written, uncommitted } = setCi(root, config, lane, opts.ci);
       out(written ? `wrote ${file}` : `unchanged ${file}: CI is ${opts.ci} already`);
+      if (uncommitted) out(`not committed: ${file}`);
       return 0;
     }
     if (opts.overlap) {

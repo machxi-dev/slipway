@@ -36,6 +36,15 @@ export const linkedRecords = (value = '') => [...value.matchAll(/\]\(([^)\s]+\.m
 /** A header line's value without backticks, or null when the plan has no such line. */
 export const headerValue = (plan, key) => (key in plan.header ? plan.header[key].replace(/`/g, '').trim() : null);
 
+/**
+ * A lane's CI value as its plan's `- CI:` line has it (record 0009): the line's first word, so that a note may follow,
+ * or null where there is no line or the word is none of CI_VALUES. Everything that acts on the value reads it here.
+ */
+export function ciOf(plan) {
+  const word = (headerValue(plan, 'CI') ?? '').split(/\s/)[0];
+  return CI_VALUES.includes(word) ? word : null;
+}
+
 /** The header lines that say how far a lane goes alone, or that stop it: each may stand once. */
 const ONCE = ['Autonomy', 'Needs', 'Spend', 'Release', 'Migrations'];
 

@@ -251,7 +251,7 @@ else if (args[0] === 'pr' && args[1] === 'view') console.log(JSON.stringify({ co
   assert.deepEqual(last, ['pr', 'merge', 'lane/D2', '--merge', '--match-head-commit', head]);
 });
 
-test("pr-open --plan builds the body from the plan's goal, steps and CI line", (t) => {
+test("pr-open --plan builds the body from the plan's goal, steps and path", (t) => {
   const { repo } = ready(t, 'github');
   git(repo, 'checkout', '-q', '-b', 'lane/D4');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'docs(plan): scope D4');
@@ -283,7 +283,8 @@ else console.log('https://github.com/o/r/pull/4');
   assert.deepEqual(create.args.slice(0, 9), ['pr', 'create', '--draft', '--base', 'main', '--head', 'lane/D4', '--title', 'D4 — Refunds']);
   assert.equal(
     create.body,
-    'Refund part of an order.\n\n- the refund keeps the order\n\nIn cents.\n\n## Steps\n\n1. The refund model\n2. The refund endpoint\n\nPlan: `docs/plan/D4.md` · CI: `at-ship`\n',
+    'Refund part of an order.\n\n- the refund keeps the order\n\nIn cents.\n\n## Steps\n\n1. The refund model\n2. The refund endpoint\n\nPlan: `docs/plan/D4.md`\n',
+    'and not its CI value, which can change after this',
   );
   // The body comes from the plan alone: --body-file is not pr-open's.
   const bare = slipway(repo, ['forge', 'pr-open', '--title', 't', '--body-file', 'x.md'], { env });

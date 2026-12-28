@@ -123,18 +123,57 @@ test("lane --ci writes the plan's CI line and nothing else", (t) => {
   const before = read(repo, 'docs/plan/D4.md');
   const head = git(repo, 'rev-parse', 'HEAD');
   let r = slipway(repo, ['lane', 'D4', '--ci', 'on']);
-  assert.deepEqual([r.code, r.stdout, r.stderr], [0, 'wrote docs/plan/D4.md\n', '']);
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, 'wrote docs/plan/D4.md\nnot committed: docs/plan/D4.md\n', '']);
   // The plan also says "- CI: at-ship." under "Asked at scope": that is the answer then, and stays.
   assert.equal(read(repo, 'docs/plan/D4.md'), before.replace('- CI: at-ship\r\n- Branch', '- CI: on\r\n- Branch'));
   assert.equal(git(repo, 'status', '--porcelain').trim(), 'M docs/plan/D4.md', 'no other file, and nothing staged');
   assert.equal(git(repo, 'rev-parse', 'HEAD'), head, 'it commits nothing');
   assert.match(slipway(repo, ['lane']).stdout, /; CI: on$/m);
   r = slipway(repo, ['lane', '--ci', 'at-ship']);
-  assert.equal(r.stdout, 'wrote docs/plan/D4.md\n', 'the lane from the branch');
+  assert.equal(r.stdout, 'wrote docs/plan/D4.md\n', 'the lane from the branch; the value is the last commit\'s again');
   assert.equal(read(repo, 'docs/plan/D4.md'), before);
   r = slipway(repo, ['lane', '--ci=at-ship']);
   assert.deepEqual([r.code, r.stdout], [0, 'unchanged docs/plan/D4.md: CI is at-ship already\n']);
   assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+test('lane --ci says what a run that was cut off left to commit, and keeps a note', (t) => {
+  const repo = laneWithPlan(t);
+  const ci = (value) => {
+    const { code, stdout, stderr } = slipway(repo, ['lane', '--ci', value]);
+    assert.equal(code, 0, stderr);
+    return stdout;
+  };
+  const same = 'unchanged docs/plan/D4.md: CI is off already\n';
+  ci('off');
+  assert.equal(ci('off'), `${same}not committed: docs/plan/D4.md\n`);
+  commit(repo, 'docs(plan): D4 CI off');
+  assert.equal(ci('off'), same);
+  // As docs-check reads the line: its first word.
+  write(repo, 'docs/plan/D4.md', PLAN.replace('- CI: at-ship\n- Branch', '- CI: off (runs cost money)\n- Branch'));
+  commit(repo, 'a note');
+  assert.equal(ci('off'), same);
+  assert.equal(git(repo, 'status', '--porcelain'), '');
+});
+
+test('lane --ci refuses a plan with another change that is not committed', (t) => {
+  const repo = laneWithPlan(t);
+  const ticked = PLAN.replace('- [ ] Built', '- [x] Built');
+  // Also with the value there already, since the caller would commit the file.
+  for (const text of [ticked, ticked.replace('- CI: at-ship\n- Branch', '- CI: off\n- Branch'), PLAN.replace('- CI: at-ship\n', '- CI: at-ship\n- Autonomy: to-merge\n')]) {
+    write(repo, 'docs/plan/D4.md', text);
+    for (const stage of [false, true]) {
+      if (stage) git(repo, 'add', '-A');
+      const r = slipway(repo, ['lane', '--ci', 'off']);
+      assert.deepEqual([r.code, r.stdout], [2, '']);
+      assert.match(r.stderr, /docs\/plan\/D4\.md has changes beside its "- CI:" line that are not committed/);
+      assert.equal(read(repo, 'docs/plan/D4.md'), text);
+    }
+  }
+  // One that no commit has yet is all such a change.
+  git(repo, 'rm', '-q', '--cached', 'docs/plan/D4.md');
+  git(repo, 'commit', '-q', '-m', 'no plan');
+  assert.equal(slipway(repo, ['lane', '--ci', 'off']).code, 2);
 });
 
 test('lane --ci refuses an unknown value, a shipped lane, and anything but off under forge none', (t) => {

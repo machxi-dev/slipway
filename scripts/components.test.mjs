@@ -479,14 +479,15 @@ test('build and ship take --ci and commit the plan first', () => {
     assert.match(frontmatter(read(`skills/${skill}/SKILL.md`))['argument-hint'], /\[--ci on\|at-ship\|off\]/, skill);
     const ci = skillParagraph(skill, '**`--ci <value>`**');
     assert.match(ci, /is the operator's: once step 1 finds the lane .*in this checkout, and before anything else, `slipway lane D<n> --ci <value>`\./, skill);
-    assert.match(ci, /`wrote <plan>`: `git commit -m "docs\(plan\): D<n> CI <value>" <plan>`, with `-m "\[skip ci\]"` before the path unless the value is `on`, and push it/, skill);
-    assert.match(ci, /`unchanged`: go on\. Refused.*: stop and say why\./, skill);
+    assert.match(ci, /Where it prints `not committed: <plan>`: `git commit -m "docs\(plan\): D<n> CI <value>" <plan>`, with `-m "\[skip ci\]"` before the path unless the value is `on`\./, skill);
+    // A run cut off between the write, the commit and the push is taken up where it was.
+    assert.match(ci, /Then push, with a remote, also when it wrote nothing\. Refused.*: stop and say why\./, skill);
   }
   assert.match(skillParagraph('ship', '**`--ci <value>`**'), /The steps below go by the new value\./, 'the ship commit and the CI run too');
 });
 
 test('ship --prepare refuses --ci', () => {
-  assert.match(skillParagraph('ship', '**`--prepare`**'), /^\*\*`--prepare`\*\*, for a lane run alone: with `--ci`, the operator's alone, refuse and change nothing\. Otherwise do steps 1, 2 and 4/);
+  assert.match(skillParagraph('ship', '**`--prepare`**'), /^\*\*`--prepare`\*\*, for a lane run alone: with `--ci`, refuse and change nothing\. Otherwise do steps 1, 2 and 4/);
 });
 
 test('scope does not ask for CI where ci.ask is false', () => {

@@ -6,7 +6,7 @@ import { changedFiles, changedPaths, currentBranch, defaultRef, listFiles, mainR
 import { matches } from './glob.mjs';
 import { format } from './digest.mjs';
 import { LEDGER_HEADER, SHIPPED_HEADER, conflictsOutside, ledgerRows, readRows, renderLedger, roadmapEntries, rowLine, sameRows, setRow, shippedLine } from './ledger.mjs';
-import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
+import { CI_VALUES, branchOf, ciOf, contractOf, decisionsName, linkedRecords, listPlans, parseDecisions, parsePlan, planName, setHeader, statusWord } from './plan.mjs';
 import { today } from './records.mjs';
 import { fileStops, migrates, needStops, neededBy, planStops, sharedPaths, wideGlobs } from './stops.mjs';
 
@@ -453,8 +453,10 @@ export function setStatus(root, config, n, status) {
 
 /**
  * Write the CI value of a lane, as findLane gives it, to its plan's `- CI:` line (record 0009). Only in the lane's own
- * checkout, since another branch's copy of the plan is not the one its steps read. Returns { file, written }, `written`
- * false when the line has the value already.
+ * checkout, since another branch's copy of the plan is not the one its steps read, and only while nothing else in the plan
+ * waits to be committed, since the caller then commits the whole file. Returns { file, written, uncommitted }: `written`
+ * false when the line has the value already, `uncommitted` when the value is not the last commit's, as also after a run
+ * that was cut off before it committed.
  */
 export function setCi(root, config, lane, value) {
   if (!CI_VALUES.includes(value)) throw usage(`--ci must be one of ${CI_VALUES.join(', ')}`);
@@ -464,10 +466,17 @@ export function setCi(root, config, lane, value) {
   if (statusWord(lane.plan.header.Status) === 'shipped') throw usage(`D${lane.n} is shipped; its CI value stays as it was`);
   if (!('CI' in lane.plan.header)) throw usage(`${lane.planFile} has no "- CI:" line; add one to its header`);
   const file = lane.planFile;
-  if (headerValue(lane.plan, 'CI') === value) return { file, written: false };
   const planFile = path.join(root, file);
-  writeFileSync(planFile, setHeader(readFileSync(planFile, 'utf8'), 'CI', value));
-  return { file, written: true };
+  const text = readFileSync(planFile, 'utf8');
+  const committed = showFile(root, 'HEAD', file) ?? '';
+  // Git may change the line ends, and showFile trims.
+  const lines = (t) => t.trim().split(/\r?\n/);
+  const withoutCi = (t) => lines(t).toSpliced(parsePlan(t.trim()).headerLines.CI ?? Infinity, 1).join('\n');
+  if (withoutCi(text) !== withoutCi(committed)) throw usage(`${file} has changes beside its "- CI:" line that are not committed; commit them or take them out first`);
+  const written = ciOf(lane.plan) !== value;
+  const next = written ? setHeader(text, 'CI', value) : text;
+  if (written) writeFileSync(planFile, next);
+  return { file, written, uncommitted: lines(next).join('\n') !== lines(committed).join('\n') };
 }
 
 /** Move a row to SHIPPED.md with its date and pull request, mark the plan shipped, regenerate (§4.5 step 4). */

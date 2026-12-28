@@ -62,7 +62,8 @@ function worktreeOn(root, branch) {
 
 /**
  * A lane's pull request from its plan: the title `D<n> — <title>`, and a body of the plan's goal (the prose
- * between its header lines and its first section), its step titles and its CI line, with the plan's path.
+ * between its header lines and its first section), its step titles and the plan's path. Not its CI value, which may
+ * change while the body stays (record 0009).
  */
 export function prFromPlan(root, planFile) {
   const plan = parsePlan(readFileSync(planFile, 'utf8'));
@@ -82,7 +83,7 @@ export function prFromPlan(root, planFile) {
     goal,
     '## Steps',
     plan.steps.map((s) => `${s.k}. ${s.title}`).join('\n'),
-    `Plan: \`${rel}\` · CI: \`${plan.header.CI ?? '?'}\``,
+    `Plan: \`${rel}\``,
   ].filter(Boolean);
   const name = plan.n === null ? plan.title : `D${plan.n} — ${plan.title}`;
   return { title: name, body: `${body.join('\n\n')}\n` };

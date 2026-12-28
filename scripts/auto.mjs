@@ -12,7 +12,7 @@ import { forge, hasMergeQueue, mergeProblem, mergedAs, openPullRequest, publishR
 import { changedPaths, commonDir, currentBranch, fetchOrigin, originBranches, quietEnv, remoteHead, showFile, unwatchedFiles } from './git.mjs';
 import { generateLedger, laneStops, openLanes, setStatus } from './lane.mjs';
 import { notify } from './notify.mjs';
-import { CI_VALUES, branchOf, contractOf, decisionsName, headerValue, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
+import { branchOf, ciOf, contractOf, decisionsName, parseDecisions, parsePlan, planName, statusWord } from './plan.mjs';
 import { defaultConfig, holdRunner, laneQueue, leftToSpend, logEvent, logPath, nextLane, plain, readLog, runQueue, sealOf, shipSessionOf, spent, tamperedLanes } from './queue.mjs';
 import { notes, releasePart, shipProblems, tag, takenTags, versionFiles } from './release.mjs';
 import { runCommand } from './run.mjs';
@@ -181,8 +181,8 @@ function laneWork(run, lane, config) {
   const { n, branch } = lane;
   const dir = laneWorktree(config, run.root, n);
   const main = `refs/remotes/origin/${config.defaultBranch}`;
-  const named = headerValue(lane.plan, 'CI');
-  const ci = config.forge === 'none' ? 'off' : CI_VALUES.includes(named) ? named : config.ci.default;
+  // The queue starts no lane whose value cannot be read.
+  const ci = config.forge === 'none' ? 'off' : ciOf(lane.plan);
   const skip = ci === 'on' ? [] : ['-m', '[skip ci]'];
   return { run, lane, n, config, dir, branch, main, ci, skip, waits: 0, url: null, ours: false, out: (line) => run.out(`D${n}: ${line}`) };
 }

@@ -86,7 +86,7 @@ CI is a per-lane setting: each plan's header carries `- CI: on | at-ship | off`,
 | `ci.default` | `on`, or `off` with `forge: none` | `on`: every step pushes and the next reads the run. `at-ship`: steps push with `[skip ci]` and the ship commit gets the one run. `off`: no run at all, the only value under `forge: none`. |
 | `ci.ask` | `true` | Whether `/slipway:scope` asks for each lane's value, recommending `ci.default`. `false`: it takes `ci.default` without asking, and names it in its message. Needs Slipway 0.10.0 or later: an earlier one refuses the key, so add it once everyone has updated. |
 | `ci.workflow` | none | The workflow file whose runs a lane reads, such as `test.yml`. None: every workflow on the commit counts. |
-| `ci.main` | `on` | Whether pushes to the default branch run CI, whatever a lane's value. |
+| `ci.main` | `on` | Whether Slipway looks at CI on the default branch, whatever a lane's value: with `on`, `slipway auto` waits for the run on each merge, and ends when it is not green. Your workflow, not this key, decides whether a push there starts one. |
 
 To rely on local runs alone, set all three:
 

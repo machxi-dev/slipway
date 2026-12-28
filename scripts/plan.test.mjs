@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { contractOf, parseDecisions,parsePlan, setHeader, stepText, tickStep } from './plan.mjs';
+import { ciOf, contractOf, parseDecisions,parsePlan, setHeader, stepText, tickStep } from './plan.mjs';
 import { render } from './init.mjs';
 import { PLUGIN_ROOT } from './testing.mjs';
 
@@ -35,6 +35,12 @@ test('a step is ticked and a header line set in place', () => {
   assert.throws(() => setHeader(PLAN, 'Nope', 'x'), /no "- Nope:" line/);
   const crlf = PLAN.replaceAll('\n', '\r\n');
   assert.equal(setHeader(crlf, 'CI', 'off'), crlf.replace('- CI: at-ship\r\n- Branch', '- CI: off\r\n- Branch'), 'the line ends stay');
+});
+
+test("a lane's CI value is the first word of its line, or null", () => {
+  const ci = (line) => ciOf(parsePlan(PLAN.replace('- CI: at-ship\n- Branch', `${line}- Branch`)));
+  for (const line of ['- CI: off\n', '- CI: off (a note)\n', '- CI: `off`\n']) assert.equal(ci(line), 'off', line);
+  for (const line of ['- CI: sometimes\n', '- CI: ON\n', '- CI: offline\n', '- CI:\n', '']) assert.equal(ci(line), null, line);
 });
 
 test('the plan template parses once rendered', () => {
